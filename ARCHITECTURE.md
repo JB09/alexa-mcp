@@ -5,11 +5,14 @@ extend it or understand the non-obvious bits of Amazon's internal Alexa API.
 
 ## Stack
 
-- **TypeScript / Node ≥ 20.** Compiled with `tsc` to `dist/`, run on plain Node — no bundler,
-  no `tsx`. (Node can strip types natively, but it does not rewrite `.js` import specifiers to
-  `.ts`, so the compiled-output path is used.)
+- **Docker only.** The image (`node:22-slim`, non-root, token on the `/data` volume) is the one
+  supported way to run it; `docker-compose.yml` runs the server and the one-off login container.
+- **TypeScript / Node ≥ 20.** Compiled with `tsc` to `dist/` inside the image build, run on plain
+  Node — no bundler, no `tsx`. (Node can strip types natively, but it does not rewrite `.js`
+  import specifiers to `.ts`, so the compiled-output path is used.) Development: `npm ci` then
+  `npm test` (builds and runs `node --test`; CI does the same on Node 20/22/24).
 - **MCP:** TypeScript SDK 2.x — `@modelcontextprotocol/server` (`McpServer` + `registerTool`,
-  `serveStdio`, `createMcpHandler`) and `@modelcontextprotocol/node` (`toNodeHandler`). Serves
+  `createMcpHandler`) and `@modelcontextprotocol/node` (`toNodeHandler`). Serves
   protocol 2026-07-28 and the 2025 revisions. Tool input schemas are `z.object({...})` (zod ≥ 4.2;
   the 2.x SDK takes Standard Schema objects, and raw shapes are deprecated).
 - **Alexa client:** `alexa-remote2`, which bundles `alexa-cookie2` internally —
@@ -19,7 +22,8 @@ extend it or understand the non-obvious bits of Amazon's internal Alexa API.
 ## Authentication flow
 
 The server never starts a login proxy itself — it only ever loads a persisted token. Logging in
-is a separate one-time step (`npm run auth`).
+is a separate one-time step in its own container
+(`docker compose run --rm --service-ports alexa-mcp-auth`, which runs `node dist/auth-cli.js`).
 
 ### Proxy login (one-time)
 
@@ -96,7 +100,7 @@ got a login page back; nothing here deletes the token on an error.
 ### Token persistence
 
 The full `formerRegistrationData` object is persisted verbatim (field-agnostic) to
-`.auth/alexa.json`:
+`/data/alexa.json` (`ALEXA_MCP_AUTH_PATH`):
 
 ```
 { macDms{device_private_key, adp_token}, localCookie, frc, "map-md", deviceId,
@@ -202,7 +206,7 @@ Working recipe:
 // A) normalize the action payload
 POST /api/behaviors/operation/validate
   { "type":"Alexa.TextCommand",
-    "operationPayload":"{\"deviceType\":\"…\",\"deviceSerialNumber\":\"…\",\"locale\":\"de-DE\",\"customerId\":\"…\",\"text\":\"…\"}" }
+    "operationPayload":"{\"deviceType\":\"…\",\"deviceSerialNumber\":\"…\",\"locale\":\"en-US\",\"customerId\":\"…\",\"text\":\"…\"}" }
   → 200 { "result":"VALID", "operationPayload": <NORMALIZED OBJECT> }
 
 // B) create (behaviorId omitted; include it + PUT for update)
@@ -263,25 +267,28 @@ currently exposes) to find orphans; the entity id is available in the device's
 
 ```
 src/
-  index.ts     # MCP server (stdio), tool registry, write-gating
+  index.ts     # tool registry, write-gating, createServer(); entrypoint of the image
+  run.ts       # startup: HTTP app, Pomerium gate, login watch, shutdown
+  http.ts      # stateless Streamable HTTP, Host/Origin guard
+  pomerium.ts  # Pomerium identity assertion check
+  routines.ts  # routine read/write bodies, triggers, multi-phrase handling
   alexa.ts     # alexa-remote2 init: proxy/reload, single-resolve guard, cookie -> persist
-  store.ts     # field-agnostic token persistence (.auth/alexa.json, 0600)
-  auth-cli.ts  # `npm run auth`: interactive proxy login + smoke test
-  doctor.ts    # `npm run doctor`: config / token / login-URL check (no network)
-  smoke.ts     # `npm run smoke`: read devices/routines/scenes with the stored token
+  session.ts   # the one shared client, login probe, Amazon reachability
+  watchdog.ts  # login watch and re-login alerts
+  store.ts     # field-agnostic token persistence (/data/alexa.json, 0600, atomic)
+  auth-cli.ts  # the alexa-mcp-auth container: interactive proxy login + device-list check
 ```
 
-## Transports
+## Transport
 
 `src/index.ts` still holds every tool; `createServer()` returns a fresh `McpServer` with all of
 them registered (the `server.registerTool(...)` calls are recorded once at import and replayed, so
 the tool code keeps upstream's shape and upstream changes merge). When `index.ts` is the process
-entrypoint it calls `run()` (`src/run.ts`), which picks the transport; importing it (tests) only
-gets `createServer()`.
+entrypoint it calls `run()` (`src/run.ts`), which starts the HTTP server; importing it (tests)
+only gets `createServer()`. There is one transport (there was a stdio one for local `node`
+installs; it went with them):
 
-- **stdio** (default): `serveStdio(createServer)`: one server for the life of the connection.
-  The opening message picks the protocol era (2026-07-28 or 2025).
-- **http** (`ALEXA_MCP_TRANSPORT=http`, `src/http.ts`): `createMcpHandler(createServer)` behind
+- **HTTP** (`src/http.ts`): `createMcpHandler(createServer)` behind
   `toNodeHandler`, stateless. A 2026-07-28 request carries its protocol version, client info and
   capabilities in `params._meta` plus matching `MCP-Protocol-Version` / `Mcp-Method` / `Mcp-Name`
   headers (400 / `-32020` on a mismatch), and needs no `initialize`. A 2025-era request is served

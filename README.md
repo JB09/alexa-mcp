@@ -42,76 +42,26 @@ It is **read-only by default**. Destructive tools are only registered when you e
 
 ## Requirements
 
-- **Node ≥ 20** (compiles with `tsc` to `dist/`, then runs on plain Node — no bundler).
+- **Docker with Compose** on the machine that runs it (here: the NUC). Docker is the only supported
+  setup; the image is `ghcr.io/jb09/alexa-mcp`.
+- **[Pomerium in MCP mode](https://www.pomerium.com/docs/capabilities/mcp)** in front of it, on a
+  Docker network the container can join. The server has no authentication of its own.
 - An Amazon account with **app-based 2FA** (SMS/email OTP no longer works with Amazon's login).
-- Log in from a device/browser **without** the Alexa app installed (otherwise Amazon deep-links
-  into the app instead of finishing the web login).
+- For the one-time login: a browser on your home network, on a device **without** the Alexa app
+  installed (otherwise Amazon deep-links into the app instead of finishing the web login).
 
-## Quick start
+Everything defaults to a **US account**: amazon.com, `en-US`, and the `America/New_York` time zone
+for scheduled routines. Set `ALEXA_MCP_TIMEZONE` to your own US time zone, and see
+*Configuration* for other countries.
 
-```bash
-git clone https://github.com/snordquist/alexa-mcp.git
-cd alexa-mcp
-npm install
-npm run doctor      # shows config + the login URL (no network)
-npm run auth        # ONE-TIME: starts a local proxy, browser login incl. 2FA
-npm run smoke       # lists devices, routines, scenes (read-only)
-```
+## Running it with Docker
 
-### `npm run auth` in detail
-
-1. It starts a local proxy and prints a URL (default `http://127.0.0.1:3456/`).
-2. Open that URL **in a browser on the same machine** and log in to your Amazon account (2FA).
-3. On success the token (cookie + `refreshToken`) is written to `./.auth/alexa.json`
-   (git-ignored) and refreshed automatically afterwards (every 4 days).
-4. A smoke test (device list) runs. Done.
-
-Amazon lists the login as a device named "&lt;your first name&gt;'s alexa-mcp" under *Manage Your
-Content and Devices* (set `ALEXA_MCP_DEVICE_NAME` before the first login to change it). The login
-keeps that name for good, also when you log in again after Amazon refuses it (a re-login registers
-the same device again). To rename it later, delete the token file and log in from scratch.
-
-**How long it lasts.** Unlike Home Assistant's Alexa Media Player, this server never stores your
-password or 2-step verification key, so it cannot redo the full login on its own. It does not need
-to for routine expiry: the login library renews the session cookies from the stored refresh
-token every 4 days, and again whenever an authentication check fails. You log in again only when
-Amazon stops accepting that refresh token: after a password change, "sign out of all devices", or
-removing the device in your Amazon account, or when Amazon changes its login API (then update the
-image first; for example, Amazon broke refresh and login in June 2026 and `alexa-cookie2` 5.0.4
-fixed it). A tool call then fails with a message that says to log in again, and in HTTP mode the login
-watch alerts you (see *Getting told to log in again*).
-
-**Logging in from another device?** `proxyOwnIp` must match the URL in your browser exactly:
-
-```bash
-ALEXA_MCP_PROXY_IP=192.168.x.x npm run auth   # then open http://192.168.x.x:3456/
-```
-
-## Use as an MCP server
-
-Read-only (recommended for auditing):
-
-```bash
-claude mcp add alexa -- node /ABSOLUTE/PATH/alexa-mcp/dist/index.js
-```
-
-With destructive tools enabled (delete routines / devices):
-
-```bash
-claude mcp add alexa --env ALEXA_MCP_ALLOW_WRITE=1 -- node /ABSOLUTE/PATH/alexa-mcp/dist/index.js
-```
-
-(Run `npm run build` first.)
-
-## Self-hosted over HTTP behind Pomerium (Docker)
-
-`ALEXA_MCP_TRANSPORT=http` serves the same tools over **stateless** Streamable HTTP at `/mcp`,
-with an unauthenticated `/healthz` liveness route. It speaks MCP **2026-07-28** (no `initialize`,
-no session, per-request metadata) and the 2025 revisions (`initialize`, then calls) on the same
+The container serves the tools over **stateless** Streamable HTTP at `/mcp`, with an
+unauthenticated `/healthz` liveness route. It speaks MCP **2026-07-28** (no `initialize`, no
+session, per-request metadata) and the 2025 revisions (`initialize`, then calls) on the same
 endpoint, through MCP TypeScript SDK 2.x. No session is issued or checked, so a client that sends
 a new `Mcp-Session-Id` on every request (claude.ai's connector does) works, and every request
-shares **one** long-lived Alexa session, so token refreshes never race. The image
-`ghcr.io/jb09/alexa-mcp` runs this mode by default. stdio serves both revisions too.
+shares **one** long-lived Alexa session, so token refreshes never race.
 
 ### ⚠️ This server MUST be gated by an authorization service
 
@@ -137,9 +87,11 @@ servers.
 
 ### Deploy
 
+From a copy of this repository (only `docker-compose.yml` and `.env.example` are needed):
+
 ```bash
 cp .env.example .env          # US defaults; writes off
-docker compose up -d          # needs the external `pomerium` network to exist
+docker compose up -d          # pulls the image; needs the external `pomerium` network to exist
 ```
 
 **One-time login** (writes the token into the `alexa-mcp-data` volume):
@@ -155,6 +107,31 @@ token up by itself (within 30 seconds, or on the next tool call) and refreshes i
 every 4 days. Put `ALEXA_MCP_PROXY_IP=<nuc-lan-ip>` in `.env` and the command shortens to
 `docker compose run --rm --service-ports alexa-mcp-auth`.
 
+Amazon lists the login as a device named "&lt;your first name&gt;'s alexa-mcp" under *Manage Your
+Content and Devices* (set `ALEXA_MCP_DEVICE_NAME` before the first login to change it). The login
+keeps that name for good, also when you log in again after Amazon refuses it (a re-login registers
+the same device again). To rename it later, start over with the server stopped (a running server
+would write its old token back at the next renewal):
+
+```bash
+docker compose stop alexa-mcp
+docker compose run --rm --entrypoint rm alexa-mcp-auth /data/alexa.json   # delete the token
+ALEXA_MCP_DEVICE_NAME=<new name> ALEXA_MCP_PROXY_IP=<nuc-lan-ip> docker compose run --rm --service-ports alexa-mcp-auth
+docker compose start alexa-mcp
+```
+
+and remove the old entry in your Amazon account.
+
+**How long it lasts.** Unlike Home Assistant's Alexa Media Player, this server never stores your
+password or 2-step verification key, so it cannot redo the full login on its own. It does not need
+to for routine expiry: the login library renews the session cookies from the stored refresh
+token every 4 days, and again whenever an authentication check fails. You log in again only when
+Amazon stops accepting that refresh token: after a password change, "sign out of all devices", or
+removing the device in your Amazon account, or when Amazon changes its login API (then pull the
+new image first; for example, Amazon broke refresh and login in June 2026 and `alexa-cookie2`
+5.0.4 fixed it). Tool calls then fail with a message that says to log in again, and the login
+watch alerts you (see *Getting told to log in again*).
+
 **Where you log in from.** Run the command on the NUC; over SSH is fine, it needs no screen. Open
 the page from any computer on your home network that does not have the Alexa app (a phone with
 the app tends to hand the login over to the app). Away from home you need a VPN into that network:
@@ -163,7 +140,7 @@ the login page cannot go through Pomerium, because the login library builds its 
 
 ### Getting told to log in again
 
-In HTTP mode the server checks every hour (`ALEXA_MCP_LOGIN_CHECK_MS`) that Amazon still accepts
+The server checks every hour (`ALEXA_MCP_LOGIN_CHECK_MS`) that Amazon still accepts
 the login. When it does not, the log says `LOG IN AGAIN` with the command to run, and if
 `ALEXA_MCP_ALERT_WEBHOOK` is set the server POSTs this JSON to it:
 
@@ -338,37 +315,35 @@ requires an explicit `confirm: true` argument.
 
 ## Configuration (environment variables)
 
-The code defaults below are upstream's (German account). **For a US account** set:
+Set these in `.env`; `docker-compose.yml` passes them to the container. The defaults are for a US
+account. For another country set the login domain, language, marketplace and time zone together,
+for example the UK:
 
 ```bash
-ALEXA_MCP_AMAZON_PAGE=amazon.com
-ALEXA_MCP_ACCEPT_LANGUAGE=en-US
-ALEXA_MCP_MARKETPLACE_ID=ATVPDKIKX0DER
-ALEXA_MCP_TIMEZONE=America/New_York
-ALEXA_MCP_PROXY_LANGUAGE=en_US
+ALEXA_MCP_AMAZON_PAGE=amazon.co.uk
+ALEXA_MCP_ACCEPT_LANGUAGE=en-GB
+ALEXA_MCP_MARKETPLACE_ID=A1F83G8C2ARO7P
+ALEXA_MCP_TIMEZONE=Europe/London
+ALEXA_MCP_PROXY_LANGUAGE=en_GB
 ```
-
-These are already the defaults in `docker-compose.yml` and `.env.example`.
 
 | Variable | Default | Purpose |
 |---|---|---|
-| `ALEXA_MCP_AMAZON_PAGE` | `amazon.de` | Login region (e.g. `amazon.com`, `amazon.co.uk`) |
-| `ALEXA_MCP_ACCEPT_LANGUAGE` | `de-DE` | Accept-Language header and locale of created/updated routines |
-| `ALEXA_MCP_PROXY_LANGUAGE` | `en_US` | `language=` param on the proxy login page (e.g. `de_DE`) |
-| `ALEXA_MCP_MARKETPLACE_ID` | `A1PA6795UKMFR9` (DE) | Marketplace of voice triggers (e.g. `A2Q3Y263D00KWC` for amazon.com.br) |
-| `ALEXA_MCP_TIMEZONE` | `Europe/Berlin` | Default time zone of scheduled routines |
-| `ALEXA_MCP_PROXY_IP` | `127.0.0.1` | Must match the URL you open during login |
-| `ALEXA_MCP_PROXY_PORT` | `3456` | Proxy port for the login |
-| `ALEXA_MCP_PROXY_BIND` | `0.0.0.0` | Proxy bind address |
+| `ALEXA_MCP_AMAZON_PAGE` | `amazon.com` | Login region (e.g. `amazon.ca`, `amazon.co.uk`) |
+| `ALEXA_MCP_ACCEPT_LANGUAGE` | `en-US` | Accept-Language header; its first tag is the locale of created/updated routines |
+| `ALEXA_MCP_PROXY_LANGUAGE` | `en_US` | Language of the Amazon login page (e.g. `es_US`) |
+| `ALEXA_MCP_MARKETPLACE_ID` | `ATVPDKIKX0DER` (US) | Marketplace of voice triggers (e.g. `A2EUQ1WTGCTBG2` for amazon.ca) |
+| `ALEXA_MCP_TIMEZONE` | `America/New_York` | Default time zone of scheduled routines (e.g. `America/Chicago`, `America/Denver`, `America/Los_Angeles`) |
+| `ALEXA_MCP_PROXY_IP` | – (required for the login) | The NUC's LAN IP; the login page is `http://<this>:3456/` |
+| `ALEXA_MCP_PROXY_PORT` | `3456` | Port of the login page (fixed in the compose file) |
 | `ALEXA_MCP_REFRESH_MS` | `345600000` (4 d) | Token refresh interval |
-| `ALEXA_MCP_LOGIN_CHECK_MS` | `3600000` (1 h) | HTTP mode: how often to check that Amazon still accepts the login. `0` = off |
-| `ALEXA_MCP_ALERT_WEBHOOK` | – | HTTP mode: URL that gets a JSON POST when a re-login is needed and when the login works again (e.g. a Home Assistant webhook). Never logged |
+| `ALEXA_MCP_LOGIN_CHECK_MS` | `3600000` (1 h) | How often to check that Amazon still accepts the login. `0` = off |
+| `ALEXA_MCP_ALERT_WEBHOOK` | – | URL that gets a JSON POST when a re-login is needed and when the login works again (e.g. a Home Assistant webhook). Never logged |
 | `ALEXA_MCP_DEVICE_NAME` | `alexa-mcp` | Name of the device the login registers; Amazon shows "&lt;first name&gt;'s &lt;name&gt;". Applies to a login from scratch (no token file) |
 | `ALEXA_MCP_ALLOW_WRITE` | – | `1` enables the destructive tools |
-| `ALEXA_MCP_AUTH_PATH` | `.auth/alexa.json` (image: `/data/alexa.json`) | Token file location |
-| `ALEXA_MCP_TRANSPORT` | `stdio` | `http` serves stateless Streamable HTTP at `/mcp` (image default) |
+| `ALEXA_MCP_AUTH_PATH` | `/data/alexa.json` | Token file location (on the `alexa-mcp-data` volume) |
 | `TOOLS_LIST_TTL_MS` | `3600000` (1 h) | How long a 2026-07-28 client may cache `tools/list` (`cacheScope: public`: the list is the same for every caller). After switching `ALEXA_MCP_ALLOW_WRITE`, reconnect the client or it may show the old tool list until this runs out |
-| `PORT` / `BIND` | `8080` / `127.0.0.1` (image: `0.0.0.0`) | HTTP listen port / address |
+| `PORT` / `BIND` | `8080` / `0.0.0.0` | Listen port / address inside the container (no host port is published) |
 | `MCP_ALLOWED_HOSTS` | – (guard off) | Comma-separated `Host` allowlist for `/mcp` (421 otherwise). `name:*` = any port. Not your public hostname — see below |
 | `MCP_ALLOWED_ORIGINS` | `https://<each allowed host>` | `Origin` allowlist (403 otherwise), applied even without `MCP_ALLOWED_HOSTS`; no `Origin` header always passes |
 | `REQUIRE_POMERIUM_IDENTITY` | `false` | Verify Pomerium's identity assertion on every `/mcp` request (401 otherwise) |
@@ -379,14 +354,16 @@ These are already the defaults in `docker-compose.yml` and `.env.example`.
 
 ## Security & privacy
 
-- The session token is stored **only** in `./.auth/alexa.json` (in Docker: `/data/alexa.json`
-  in the `alexa-mcp-data` volume; mode `0600`, git-ignored). It is never logged or committed —
+- The session token is stored **only** in `/data/alexa.json` in the `alexa-mcp-data` volume
+  (mode `0600`). It is never logged or committed —
   the Alexa libraries' own debug output (which includes the token and cookies) is filtered before
   it reaches a log. Treat that file, and backups of the volume, like a password.
-- The login proxy binds to `0.0.0.0` by default so you can log in from another device; set
-  `ALEXA_MCP_PROXY_BIND=127.0.0.1` to keep it local-only.
-- To fully sign out, delete `./.auth/alexa.json` (and remove the registered device,
-  "&lt;your first name&gt;'s alexa-mcp", from *Amazon → Manage Your Content and Devices*).
+- The login page is published only by the one-off `alexa-mcp-auth` container, only on
+  `ALEXA_MCP_PROXY_IP`, and only while that container runs.
+- To fully sign out, remove the registered device, "&lt;your first name&gt;'s alexa-mcp", from
+  *Amazon → Manage Your Content and Devices* (that revokes the login), then
+  `docker compose stop alexa-mcp` and delete the token with
+  `docker compose run --rm --entrypoint rm alexa-mcp-auth /data/alexa.json`.
 
 ## Known limitations
 
