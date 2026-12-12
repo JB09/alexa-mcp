@@ -6,13 +6,13 @@
   "type": "module",
   "license": "MIT",
   "author": "Sascha Nordquist (https://github.com/snordquist)",
-  "homepage": "https://github.com/snordquist/alexa-mcp#readme",
+  "homepage": "https://github.com/JB09/alexa-mcp#readme",
   "repository": {
     "type": "git",
-    "url": "git+https://github.com/snordquist/alexa-mcp.git"
+    "url": "git+https://github.com/JB09/alexa-mcp.git"
   },
   "bugs": {
-    "url": "https://github.com/snordquist/alexa-mcp/issues"
+    "url": "https://github.com/JB09/alexa-mcp/issues"
   },
   "keywords": [
     "mcp",
