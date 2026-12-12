@@ -10,9 +10,12 @@ on:
   # Build + smoke test only on PRs (e.g. Dependabot bumps) — no push to GHCR.
   pull_request:
   # Weekly rebuild with no cache so the base image + OS/Node patches are
-  # genuinely refreshed even when there are no code changes.
+  # genuinely refreshed even when there are no code changes. It runs two hours
+  # after Dependabot (Mondays 06:00 UTC) so it also publishes that morning's
+  # auto-merged updates: a merge done with the workflow token doesn't trigger
+  # the push build itself.
   schedule:
-    - cron: "0 6 * * 1" # Mondays 06:00 UTC
+    - cron: "0 8 * * 1" # Mondays 08:00 UTC
   workflow_dispatch:
 
 concurrency:

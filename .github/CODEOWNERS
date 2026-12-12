@@ -1,0 +1,5 @@
+# The owner reviews every change: GitHub requests their review on each pull
+# request automatically. The ruleset on main doesn't require that review, so
+# Dependabot's patch and minor updates can still merge on their own once the
+# checks pass (see .github/workflows/dependabot-auto-merge.yml).
+* @JB09

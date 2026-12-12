@@ -1,4 +1,8 @@
 version: 2
+
+# Patch and minor updates are grouped into one pull request per ecosystem and
+# merge on their own once the checks pass (dependabot-auto-merge.yml). Major
+# updates get a pull request each and wait for review.
 updates:
   # Node dependencies (package.json / package-lock.json).
   - package-ecosystem: npm
@@ -9,6 +13,9 @@ updates:
       time: "06:00"
       timezone: Etc/UTC
     open-pull-requests-limit: 5
+    groups:
+      npm-minor-and-patch:
+        update-types: [minor, patch]
 
   # Dockerfile base image.
   - package-ecosystem: docker
@@ -19,6 +26,9 @@ updates:
       time: "06:00"
       timezone: Etc/UTC
     open-pull-requests-limit: 5
+    groups:
+      docker-minor-and-patch:
+        update-types: [minor, patch]
 
   # GitHub Actions used by the workflows.
   - package-ecosystem: github-actions
@@ -29,3 +39,6 @@ updates:
       time: "06:00"
       timezone: Etc/UTC
     open-pull-requests-limit: 5
+    groups:
+      actions-minor-and-patch:
+        update-types: [minor, patch]
