@@ -1,0 +1,7 @@
+# The owner reviews every change. main's ruleset requires this review; for
+# Dependabot's patch and minor updates it comes from the automerge workflow
+# (.github/workflows/dependabot-automerge.yml, using AUTOMERGE_PAT).
+* @JB09
+
+# Protect this file itself
+/.github/CODEOWNERS @JB09
