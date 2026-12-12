@@ -1,7 +1,7 @@
 version: 2
 
 # Patch and minor updates are grouped into one pull request per ecosystem and
-# merge on their own once the checks pass (dependabot-auto-merge.yml). Major
+# merge on their own once the checks pass (dependabot-automerge.yml). Major
 # updates get a pull request each and wait for review.
 updates:
   # Node dependencies (package.json / package-lock.json).

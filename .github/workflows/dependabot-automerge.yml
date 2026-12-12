@@ -1,0 +1,41 @@
+name: dependabot-automerge
+
+# Approve and enable auto-merge on Dependabot PRs for patch and minor version
+# bumps only. Major bumps are left for manual review.
+#
+# - The approval comes from AUTOMERGE_PAT, a token of the code owner (@JB09),
+#   so it satisfies the ruleset's "Require review from Code Owners". Store it as
+#   a Dependabot secret (Settings -> Secrets and variables -> Dependabot):
+#   workflows that Dependabot triggers can't read Actions secrets.
+# - Auto-merge waits for the checks main requires (build, test (node 20/22/24))
+#   before the PR actually merges. Because the token is a user's, not
+#   GITHUB_TOKEN, the merge also runs the push build that publishes the image.
+# - The repo must also have "Allow auto-merge" enabled (Settings -> General).
+
+on: pull_request
+
+permissions:
+  contents: write
+  pull-requests: write
+
+jobs:
+  automerge:
+    runs-on: ubuntu-latest
+    if: github.actor == 'dependabot[bot]'
+    steps:
+      - name: Fetch Dependabot metadata
+        id: meta
+        uses: dependabot/fetch-metadata@v3
+        with:
+          github-token: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Approve and enable auto-merge for patch/minor updates
+        if: >-
+          steps.meta.outputs.update-type == 'version-update:semver-patch' ||
+          steps.meta.outputs.update-type == 'version-update:semver-minor'
+        run: |
+          gh pr review --approve "$PR_URL"
+          gh pr merge --auto --squash "$PR_URL"
+        env:
+          PR_URL: ${{ github.event.pull_request.html_url }}
+          GH_TOKEN: ${{ secrets.AUTOMERGE_PAT }}
