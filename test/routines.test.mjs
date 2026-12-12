@@ -13,6 +13,7 @@ import {
   normalizeUtterances,
   routinePhrases,
   routineLocale,
+  isVoiceRoutine,
 } from "../dist/routines.js";
 
 const ctx = { customerId: "CUST1", marketplaceId: "MKT1", locale: "de-DE" };
@@ -187,8 +188,8 @@ const storedRoutine = () => ({
 });
 
 // Stand-in that serves one stored routine and applies PUTs to it.
-const fakeAlexaWithRoutine = (routine) => {
-  const alexa = fakeAlexa({});
+const fakeAlexaWithRoutine = (routine, devices = ONE_ECHO) => {
+  const alexa = fakeAlexa({}, devices);
   const httpsGet = alexa.httpsGet;
   alexa.getAutomationRoutines = (_limit, cb) => cb(null, [routine]);
   alexa.httpsGet = (noCheck, path, cb, flags) => {
@@ -264,10 +265,11 @@ test("a multi-utterance trigger serializes as ONE trigger carrying every phrase"
   const payload = JSON.parse(trigger.payload);
   assert.equal(payload.utterance, "movie time");
   assert.deepEqual(payload.utterances, phrases);
-  // The action carries the HA scene text and the auto-filled Echo fields.
+  // The action carries the HA scene text and runs on the Echo you spoke to.
   const op = JSON.parse(body.sequenceJson).startNode.operationPayload;
   assert.equal(op.text, "turn on Movie Time");
-  assert.equal(op.deviceSerialNumber, "SN1");
+  assert.equal(op.deviceSerialNumber, "ALEXA_CURRENT_DSN");
+  assert.equal(op.deviceType, "ALEXA_CURRENT_DEVICE_TYPE");
 });
 
 test("buildTrigger puts the primary phrase first and refuses an empty phrase list", () => {
@@ -381,14 +383,32 @@ const HOUSE = [
   { accountName: "Family Room", deviceFamily: "ECHO", deviceOwnerCustomerId: "CUST1", deviceType: "ECHO4", serialNumber: "fam1", online: true },
   { accountName: "Kitchen", deviceFamily: "KNIGHT", deviceOwnerCustomerId: "CUST1", deviceType: "SHOW", serialNumber: "kit1", online: true },
 ];
-const textCommandTarget = async (action, env) => {
+const VOICE = { kind: "utterance", utterance: "connector test" };
+const SCHEDULE = { kind: "schedule", time: "07:00" };
+const SPOKEN_TO = { serial: "ALEXA_CURRENT_DSN", type: "ALEXA_CURRENT_DEVICE_TYPE" };
+async function withDefaultDevice(env, fn) {
+  const saved = process.env.ALEXA_MCP_DEFAULT_DEVICE;
+  if (env === undefined) delete process.env.ALEXA_MCP_DEFAULT_DEVICE;
+  else process.env.ALEXA_MCP_DEFAULT_DEVICE = env;
+  try {
+    return await fn();
+  } finally {
+    if (saved === undefined) delete process.env.ALEXA_MCP_DEFAULT_DEVICE;
+    else process.env.ALEXA_MCP_DEFAULT_DEVICE = saved;
+  }
+}
+const target = (res) => {
+  const op = JSON.parse(res.body.sequenceJson).startNode.operationPayload;
+  return { serial: op.deviceSerialNumber, type: op.deviceType };
+};
+const textCommandTarget = async (action, env, trigger = VOICE) => {
   const saved = process.env.ALEXA_MCP_DEFAULT_DEVICE;
   if (env === undefined) delete process.env.ALEXA_MCP_DEFAULT_DEVICE;
   else process.env.ALEXA_MCP_DEFAULT_DEVICE = env;
   try {
     const res = await writeRoutine(fakeAlexa({}, HOUSE), {
       name: "R",
-      trigger: { kind: "utterance", utterance: "connector test" },
+      trigger,
       actions: [{ type: "Alexa.TextCommand", ...action, operationPayload: { text: "what time is it", ...action.operationPayload } }],
       dryRun: true,
     });
@@ -400,17 +420,26 @@ const textCommandTarget = async (action, env) => {
   }
 };
 
-test("a text command without a device runs on the first online Echo, not an offline one", async () => {
-  assert.deepEqual(await textCommandTarget({}), { serial: "fam1", type: "ECHO4" });
-  assert.deepEqual(await textCommandTarget({}, ""), { serial: "fam1", type: "ECHO4" });
+test("a voice routine's text command without a device runs on the Echo you spoke to", async () => {
+  assert.deepEqual(await textCommandTarget({}), SPOKEN_TO);
+  assert.deepEqual(await textCommandTarget({}, ""), SPOKEN_TO);
+});
+
+test("a scheduled routine's text command without a device runs on the first online Echo", async () => {
+  // Basement is the first Echo but offline.
+  assert.deepEqual(await textCommandTarget({}, undefined, SCHEDULE), { serial: "fam1", type: "ECHO4" });
+  assert.deepEqual(await textCommandTarget({}, "", SCHEDULE), { serial: "fam1", type: "ECHO4" });
 });
 
 test("ALEXA_MCP_DEFAULT_DEVICE sets the default Echo, and an unknown name fails the write", async () => {
+  // The setting replaces the Echo you spoke to as well as the first online Echo.
   assert.deepEqual(await textCommandTarget({}, "Kitchen"), { serial: "kit1", type: "SHOW" });
+  assert.deepEqual(await textCommandTarget({}, "Kitchen", SCHEDULE), { serial: "kit1", type: "SHOW" });
   await assert.rejects(textCommandTarget({}, "Attic"), /ALEXA_MCP_DEFAULT_DEVICE: No Alexa device is named "Attic"/);
 });
 
 test("an action's device picks its Echo by name or serial", async () => {
+  assert.deepEqual(await textCommandTarget({ device: "kitchen" }), { serial: "kit1", type: "SHOW" });
   assert.deepEqual(await textCommandTarget({ device: "kitchen" }, "Family Room"), { serial: "kit1", type: "SHOW" });
   assert.deepEqual(await textCommandTarget({ device: "base1" }), { serial: "base1", type: "DOT" });
   await assert.rejects(textCommandTarget({ device: "Attic" }), /No Alexa device is named "Attic"/);
@@ -437,4 +466,82 @@ test("a serial given without its deviceType gets that device's own type", async 
     await textCommandTarget({ operationPayload: { deviceSerialNumber: "kit1" } }),
     { serial: "kit1", type: "SHOW" },
   );
+});
+
+test("isVoiceRoutine is true only when every trigger is a voice phrase", () => {
+  assert.equal(isVoiceRoutine(storedRoutine()), true);
+  const scheduled = { triggers: [{ type: "AbsoluteTimeSchedule", payload: {} }] };
+  assert.equal(isVoiceRoutine(scheduled), false);
+  assert.equal(isVoiceRoutine({ triggers: [...storedRoutine().triggers, ...scheduled.triggers] }), false);
+  assert.equal(isVoiceRoutine({ triggers: [] }), false);
+  assert.equal(isVoiceRoutine(undefined), false);
+});
+
+// A stored routine with a daily 07:00 trigger, shaped like getAutomationRoutines returns it.
+const scheduledRoutine = () => ({
+  ...storedRoutine(),
+  triggers: [{
+    type: "AbsoluteTimeSchedule",
+    skillId: null,
+    payload: {
+      schedule: {
+        "@type": "RRULE",
+        triggerTime: "070000",
+        timeZoneId: "America/New_York",
+        recurrence: "RRULE:FREQ=WEEKLY;INTERVAL=1;BYDAY=SU,MO,TU,WE,TH,FR,SA",
+      },
+    },
+  }],
+});
+const NEW_ACTIONS = [{ type: "Alexa.TextCommand", operationPayload: { text: "turn on Garage Party" } }];
+
+test("an update's text command follows the routine's current trigger when none is passed", async () => {
+  await withDefaultDevice(undefined, async () => {
+    const voice = await updateRoutine(fakeAlexaWithRoutine(storedRoutine(), HOUSE), "amzn1.alexa.automation.r1", {
+      actions: NEW_ACTIONS,
+      dryRun: true,
+    });
+    assert.deepEqual(target(voice), SPOKEN_TO);
+    const scheduled = await updateRoutine(fakeAlexaWithRoutine(scheduledRoutine(), HOUSE), "amzn1.alexa.automation.r1", {
+      actions: NEW_ACTIONS,
+      dryRun: true,
+    });
+    assert.deepEqual(target(scheduled), { serial: "fam1", type: "ECHO4" });
+  });
+});
+
+test("an update's text command follows the trigger passed with it", async () => {
+  await withDefaultDevice(undefined, async () => {
+    const toSchedule = await updateRoutine(fakeAlexaWithRoutine(storedRoutine(), HOUSE), "amzn1.alexa.automation.r1", {
+      trigger: SCHEDULE,
+      actions: NEW_ACTIONS,
+      dryRun: true,
+    });
+    assert.deepEqual(target(toSchedule), { serial: "fam1", type: "ECHO4" });
+    const toVoice = await updateRoutine(fakeAlexaWithRoutine(scheduledRoutine(), HOUSE), "amzn1.alexa.automation.r1", {
+      trigger: VOICE,
+      actions: NEW_ACTIONS,
+      dryRun: true,
+    });
+    assert.deepEqual(target(toVoice), SPOKEN_TO);
+  });
+});
+
+test("ALEXA_MCP_DEFAULT_DEVICE also replaces the Echo you spoke to on an update", async () => {
+  await withDefaultDevice("Kitchen", async () => {
+    const res = await updateRoutine(fakeAlexaWithRoutine(storedRoutine(), HOUSE), "amzn1.alexa.automation.r1", {
+      actions: NEW_ACTIONS,
+      dryRun: true,
+    });
+    assert.deepEqual(target(res), { serial: "kit1", type: "SHOW" });
+  });
+});
+
+test("an update without actions re-sends the stored Echo unchanged", async () => {
+  const routine = storedRoutine();
+  routine.sequence.startNode.operationPayload = { text: "what time is it", deviceSerialNumber: "base1", deviceType: "DOT" };
+  await withDefaultDevice(undefined, async () => {
+    const res = await updateRoutine(fakeAlexaWithRoutine(routine, HOUSE), routine.automationId, { name: "New", dryRun: true });
+    assert.deepEqual(target(res), { serial: "base1", type: "DOT" });
+  });
 });

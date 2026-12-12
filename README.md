@@ -314,10 +314,19 @@ Alexa sees as a scene:
 
 A text command runs on one Echo, stored in the routine. An action's `device` names it, by name or
 serial number from `alexa_list_devices`; a name used by several devices is refused. Without
-`device`, the routine uses `ALEXA_MCP_DEFAULT_DEVICE` if set, else the first Echo that is online
-(Echo screens such as the Echo Show count; the Alexa app, multi-room groups, tablets and Fire TVs
-don't). Leaving `device` out means the Echo can differ from one routine to the next as devices go
-on- and offline, so name one, or set `ALEXA_MCP_DEFAULT_DEVICE`.
+`device`:
+
+- If `ALEXA_MCP_DEFAULT_DEVICE` is set, every routine uses that Echo.
+- Otherwise a voice routine runs it on **the Echo you spoke to**, so the answer comes from the
+  Echo you asked. This is the Alexa app's "the device you speak to", stored as the placeholders
+  `ALEXA_CURRENT_DSN` / `ALEXA_CURRENT_DEVICE_TYPE`.
+- A routine with any other trigger (a time, for example) has no Echo you spoke to, so it uses the
+  first Echo that is online. Echo screens such as the Echo Show count; the Alexa app, multi-room
+  groups, tablets and Fire TVs don't. That Echo can differ from one routine to the next as devices
+  go on- and offline, so name one with `device`.
+
+An update that changes the actions follows the trigger the routine will have: the one you pass,
+else its current one.
 
 `triggerUtterance` (one phrase) still works and is merged in front of `triggerUtterances`;
 phrases are trimmed and duplicates dropped. All phrases go into one voice trigger's `utterances`
@@ -358,7 +367,7 @@ and add `-e ALEXA_MCP_AMAZON_PAGE=amazon.co.uk -e ALEXA_MCP_PROXY_LANGUAGE=en_GB
 | `ALEXA_MCP_PROXY_LANGUAGE` | `en_US` | *(login)* Language of the Amazon login page (e.g. `es_US`) |
 | `ALEXA_MCP_MARKETPLACE_ID` | `ATVPDKIKX0DER` (US) | Marketplace of voice triggers (e.g. `A2EUQ1WTGCTBG2` for amazon.ca) |
 | `ALEXA_MCP_TIMEZONE` | `America/New_York` | Default time zone of scheduled routines (e.g. `America/Chicago`, `America/Denver`, `America/Los_Angeles`) |
-| `ALEXA_MCP_DEFAULT_DEVICE` | – (first online Echo) | Echo, by name or serial number, that runs a routine's text command when the action names none, and that `alexa_trigger_routine` uses without `deviceSerial`. A name no device has, or several devices share, fails the write |
+| `ALEXA_MCP_DEFAULT_DEVICE` | – (voice routines: the Echo you spoke to; others: the first online Echo) | Echo, by name or serial number, that runs a routine's text command when the action names none, for every routine, and that `alexa_trigger_routine` uses without `deviceSerial`. A name no device has, or several devices share, fails the write |
 | `ALEXA_MCP_PROXY_IP` | – (required) | *(login)* The Docker host's LAN IP; the login page is `http://<this>:3456/` |
 | `ALEXA_MCP_PROXY_PORT` | `3456` | *(login)* Port of the login page inside the container; keep it matching the `-p` mapping |
 | `ALEXA_MCP_PROXY_BIND` | `0.0.0.0` | Address the login page listens on inside the container. Keep the default for the login command so `-p` reaches it; `docker-compose.yml` sets `127.0.0.1` so a login page the server starts itself (if a stored token stops refreshing) stays on loopback |
