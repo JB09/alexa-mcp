@@ -352,7 +352,9 @@ and add `-e ALEXA_MCP_AMAZON_PAGE=amazon.co.uk -e ALEXA_MCP_PROXY_LANGUAGE=en_GB
 | `ALEXA_MCP_TIMEZONE` | `America/New_York` | Default time zone of scheduled routines (e.g. `America/Chicago`, `America/Denver`, `America/Los_Angeles`) |
 | `ALEXA_MCP_PROXY_IP` | – (required) | *(login)* The Docker host's LAN IP; the login page is `http://<this>:3456/` |
 | `ALEXA_MCP_PROXY_PORT` | `3456` | *(login)* Port of the login page inside the container; keep it matching the `-p` mapping |
+| `ALEXA_MCP_PROXY_BIND` | `0.0.0.0` | Address the login page listens on inside the container. Keep the default for the login command so `-p` reaches it; `docker-compose.yml` sets `127.0.0.1` so a login page the server starts itself (if a stored token stops refreshing) stays on loopback |
 | `ALEXA_MCP_REFRESH_MS` | `345600000` (4 d) | Token refresh interval |
+| `ALEXA_MCP_WS_MQTT` | `false` | `true` opens Amazon's push connection. No tool uses it |
 | `ALEXA_MCP_LOGIN_CHECK_MS` | `3600000` (1 h) | How often to check that Amazon still accepts the login. `0` = off |
 | `ALEXA_MCP_ALERT_WEBHOOK` | – | URL that gets a JSON POST when a re-login is needed and when the login works again (e.g. a Home Assistant webhook). Never logged |
 | `ALEXA_MCP_DEVICE_NAME` | `alexa-mcp` | *(login)* Name of the device the login registers; Amazon shows "&lt;first name&gt;'s &lt;name&gt;". Applies to a login from scratch (no token file) |

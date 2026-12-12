@@ -101,7 +101,7 @@ test("mapSmarthomeEntities reports Amazon's category as type and filters on it",
     { id: "s1", displayName: "Garage Party", providerData: { categoryType: "SCENE" } },
     { id: "g1", displayName: "Kitchen", providerData: { categoryType: "GROUP" } },
     { id: "a1", displayName: "Kitchen", providerData: { categoryType: "APPLIANCE" } },
-    { id: "virtual@LIGHT@X", displayName: "Lights", providerData: { categoryType: "VIRTUAL_TEST" } },
+    { id: "virtual@LIGHT@X", displayName: "Lights", providerData: { categoryType: "VIRTUALGROUP" } },
     { id: "n1", displayName: "No category" },
   ];
 
@@ -109,7 +109,7 @@ test("mapSmarthomeEntities reports Amazon's category as type and filters on it",
     { name: "Garage Party", type: "SCENE", id: "s1" },
     { name: "Kitchen", type: "GROUP", id: "g1" },
     { name: "Kitchen", type: "APPLIANCE", id: "a1" },
-    { name: "Lights", type: "VIRTUAL_TEST", id: "virtual@LIGHT@X" },
+    { name: "Lights", type: "VIRTUALGROUP", id: "virtual@LIGHT@X" },
     { name: "No category", type: undefined, id: "n1" },
   ]);
 
