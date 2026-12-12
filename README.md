@@ -40,6 +40,10 @@ For example, "is the washer done", "is the dryer done" and "is the laundry done"
 variants, can all run the scene *Laundry Status*: a script that reads the washer and dryer sensors
 and speaks the result on the Echo that was asked.
 
+[docs/home-assistant-routines.md](./docs/home-assistant-routines.md) has the details: answering on
+the Echo that was asked, telling phrases apart in one script, measured timings, and testing from an
+MCP client.
+
 The assistant does the Alexa side with this server. It checks new phrases for conflicts, previews
 each write with `dryRun`, creates and updates the routines, and runs them to test. The same server
 also audits the account (routines that point at deleted devices, orphaned smart-home devices) and
