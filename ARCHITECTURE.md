@@ -211,6 +211,9 @@ POST /api/behaviors/operation/validate
   { "type":"Alexa.TextCommand",
     "operationPayload":"{\"deviceType\":\"…\",\"deviceSerialNumber\":\"…\",\"locale\":\"en-US\",\"customerId\":\"…\",\"text\":\"…\"}" }
   → 200 { "result":"VALID", "operationPayload": <NORMALIZED OBJECT> }
+  (deviceType/deviceSerialNumber: the Echo the command runs on. The tools take it from the
+  action's `device`, else ALEXA_MCP_DEFAULT_DEVICE, else the first online Echo — the first Echo
+  in getDevices' list can be offline.)
 
 // B) create (behaviorId omitted; include it + PUT for update)
 POST /api/behaviors/automations

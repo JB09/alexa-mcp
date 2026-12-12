@@ -1,4 +1,5 @@
 import type AlexaRemote from "alexa-remote2";
+import { configuredDefaultDevice, findDevice, pickDefaultEcho } from "./util.js";
 
 /**
  * Helpers for the Alexa routine WRITE API (create / update), reverse-engineered
@@ -39,6 +40,8 @@ export interface AccountContext {
   locale: string;
   echoDeviceType?: string;
   echoSerial?: string;
+  /** getDevices' list, for resolving an action's `device` by name or serial. */
+  devices?: any[];
 }
 
 function raw<T = any>(
@@ -97,21 +100,27 @@ export function routineLocale(value: string | undefined = process.env.ALEXA_MCP_
   return (value ?? "").split(/[,;]/)[0].trim() || "en-US";
 }
 
-/** Resolves customerId / marketplace / a usable Echo from the account. */
+/**
+ * Resolves customerId / marketplace / the default Echo from the account. The
+ * default Echo is ALEXA_MCP_DEFAULT_DEVICE when set, else the first online Echo
+ * (see pickDefaultEcho).
+ */
 export async function accountContext(
   alexa: AlexaRemote,
   locale = routineLocale(),
   marketplaceId = process.env.ALEXA_MCP_MARKETPLACE_ID || "ATVPDKIKX0DER", // amazon.com
+  defaultDevice = configuredDefaultDevice(),
 ): Promise<AccountContext> {
   const res: any = await call((cb) => alexa.getDevices(cb));
-  const devices = res?.devices ?? [];
-  const echo = devices.find((d: any) => d.deviceFamily === "ECHO") ?? devices[0];
+  const devices: any[] = res?.devices ?? [];
+  const echo = pickDefaultEcho(devices, defaultDevice);
   return {
     customerId: echo?.deviceOwnerCustomerId,
     marketplaceId,
     locale,
     echoDeviceType: echo?.deviceType,
     echoSerial: echo?.serialNumber,
+    devices,
   };
 }
 
@@ -254,6 +263,8 @@ export function buildBody(opts: {
 export interface ActionSpec {
   type: string;                              // e.g. "Alexa.TextCommand"
   operationPayload: Record<string, unknown>; // raw; will be validate-normalized
+  /** Alexa.TextCommand only: the Echo to run it on, by name or serial number. */
+  device?: string;
 }
 
 /**
@@ -304,7 +315,22 @@ async function buildActionNodes(alexa: AlexaRemote, actions: ActionSpec[], ctx: 
     // Convenience defaults for common fields.
     if (op.customerId == null) op.customerId = ctx.customerId;
     if (op.locale == null) op.locale = ctx.locale;
+    if (a.device !== undefined && a.type !== "Alexa.TextCommand") {
+      throw new Error(`An action's device applies only to Alexa.TextCommand, not ${a.type}.`);
+    }
     if (a.type === "Alexa.TextCommand") {
+      if (a.device !== undefined) {
+        if (op.deviceSerialNumber != null || op.deviceType != null) {
+          throw new Error("Give an action's device, or deviceSerialNumber/deviceType in its operationPayload, not both.");
+        }
+        const d = findDevice(ctx.devices ?? [], a.device);
+        op.deviceSerialNumber = d.serialNumber;
+        op.deviceType = d.deviceType;
+      } else if (op.deviceSerialNumber != null && op.deviceType == null) {
+        // A serial alone: take its own model, not the default Echo's.
+        const d = (ctx.devices ?? []).find((x) => x?.serialNumber === op.deviceSerialNumber);
+        if (d) op.deviceType = d.deviceType;
+      }
       if (op.deviceSerialNumber == null && ctx.echoSerial) op.deviceSerialNumber = ctx.echoSerial;
       if (op.deviceType == null && ctx.echoDeviceType) op.deviceType = ctx.echoDeviceType;
     }

@@ -27,7 +27,13 @@ import {
   normalizeUtterances,
   type TriggerSpec,
 } from "./routines.js";
-import { flattenAppliances, collectRoutineTargets, mapSmarthomeEntities } from "./util.js";
+import {
+  flattenAppliances,
+  collectRoutineTargets,
+  mapSmarthomeEntities,
+  configuredDefaultDevice,
+  pickDefaultEcho,
+} from "./util.js";
 import { run } from "./run.js";
 
 const ALLOW_WRITE = process.env.ALEXA_MCP_ALLOW_WRITE === "1";
@@ -560,8 +566,9 @@ if (ALLOW_WRITE) {
     {
       title: "Execute a routine",
       description:
-        "Executes a routine (replays its sequence as a PREVIEW behavior). Needs a target Echo " +
-        "(serial) — the first device is used if none is given.",
+        "Executes a routine (replays its sequence as a PREVIEW behavior) on one Echo, given by " +
+        "serial. Without deviceSerial it uses ALEXA_MCP_DEFAULT_DEVICE if set, else the first " +
+        "online Echo.",
       inputSchema: z.object({
         automationId: z.string(),
         deviceSerial: z.string().optional(),
@@ -579,8 +586,7 @@ if (ALLOW_WRITE) {
         let serial = deviceSerial;
         if (!serial) {
           const dev: any = await call((cb) => alexa.getDevices(cb));
-          serial = dev?.devices?.find((d: any) => d.deviceFamily === "ECHO")?.serialNumber
-            ?? dev?.devices?.[0]?.serialNumber;
+          serial = pickDefaultEcho(dev?.devices ?? [], configuredDefaultDevice())?.serialNumber;
         }
         if (!serial) return fail("No target device found.");
 
@@ -637,7 +643,11 @@ if (ALLOW_WRITE) {
     triggerTimeZone: z.string().optional(),
   } as const;
   const actionsShape = z
-    .array(z.object({ type: z.string(), operationPayload: z.record(z.string(), z.any()) }))
+    .array(z.object({
+      type: z.string(),
+      operationPayload: z.record(z.string(), z.any()),
+      device: z.string().min(1).optional(),
+    }))
     .min(1);
   const routineWriteShape = z.object({
     name: z.string(),
@@ -681,8 +691,11 @@ if (ALLOW_WRITE) {
         "(+ optional triggerDays like ['MO','TU'] and triggerTimeZone) — and one or more actions " +
         "{type, operationPayload}. Each action's operationPayload is server-normalized via " +
         "/operation/validate. For Alexa.TextCommand pass operationPayload {text}, e.g. " +
-        "{text: 'turn on Movie Time'} to run a Home Assistant script exposed as a scene " +
-        "(deviceType/deviceSerialNumber/locale/customerId are auto-filled). Check " +
+        "{text: 'turn on Movie Time'} to run a Home Assistant script exposed as a scene. A text " +
+        "command runs on one Echo: name it with the action's device (a name or serial from " +
+        "alexa_list_devices, e.g. device: 'Family Room'); without one, ALEXA_MCP_DEFAULT_DEVICE " +
+        "is used if set, else the first online Echo. deviceType/deviceSerialNumber/locale/" +
+        "customerId are filled in. Check " +
         "alexa_list_routines first: a phrase already used by another routine conflicts. " +
         "dryRun returns the body without sending it. Requires confirm:true.",
       inputSchema: routineWriteShape,

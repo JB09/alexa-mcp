@@ -84,12 +84,13 @@ test("buildBody stringifies sub-fields + omits behaviorId on create", () => {
 
 // Stand-in for alexa-remote2: one Echo, validate echoes the payload back as VALID,
 // the routine write answers `writeResponse`; every request is recorded in `calls`.
-const fakeAlexa = (writeResponse) => {
+const ONE_ECHO = [{ deviceFamily: "ECHO", deviceOwnerCustomerId: "CUST1", deviceType: "DT1", serialNumber: "SN1" }];
+const fakeAlexa = (writeResponse, devices = ONE_ECHO) => {
   const calls = [];
   return {
     calls,
     getDevices(cb) {
-      cb(null, { devices: [{ deviceFamily: "ECHO", deviceOwnerCustomerId: "CUST1", deviceType: "DT1", serialNumber: "SN1" }] });
+      cb(null, { devices });
     },
     httpsGet(_noCheck, path, cb, flags) {
       calls.push({ path, flags });
@@ -371,4 +372,69 @@ test("routine locale is the first tag of ALEXA_MCP_ACCEPT_LANGUAGE, even a weigh
   assert.equal(routineLocale("en-US"), "en-US");
   assert.equal(routineLocale(" fr-FR ;q=1"), "fr-FR");
   assert.equal(routineLocale(""), "en-US");
+});
+
+// Basement is the account's first Echo but offline; Family Room and Kitchen are online.
+const HOUSE = [
+  { accountName: "This Device", deviceFamily: "VOX", deviceOwnerCustomerId: "CUST1", deviceType: "APP", serialNumber: "app1", online: true },
+  { accountName: "Basement", deviceFamily: "ECHO", deviceOwnerCustomerId: "CUST1", deviceType: "DOT", serialNumber: "base1", online: false },
+  { accountName: "Family Room", deviceFamily: "ECHO", deviceOwnerCustomerId: "CUST1", deviceType: "ECHO4", serialNumber: "fam1", online: true },
+  { accountName: "Kitchen", deviceFamily: "KNIGHT", deviceOwnerCustomerId: "CUST1", deviceType: "SHOW", serialNumber: "kit1", online: true },
+];
+const textCommandTarget = async (action, env) => {
+  const saved = process.env.ALEXA_MCP_DEFAULT_DEVICE;
+  if (env === undefined) delete process.env.ALEXA_MCP_DEFAULT_DEVICE;
+  else process.env.ALEXA_MCP_DEFAULT_DEVICE = env;
+  try {
+    const res = await writeRoutine(fakeAlexa({}, HOUSE), {
+      name: "R",
+      trigger: { kind: "utterance", utterance: "connector test" },
+      actions: [{ type: "Alexa.TextCommand", ...action, operationPayload: { text: "what time is it", ...action.operationPayload } }],
+      dryRun: true,
+    });
+    const op = JSON.parse(res.body.sequenceJson).startNode.operationPayload;
+    return { serial: op.deviceSerialNumber, type: op.deviceType };
+  } finally {
+    if (saved === undefined) delete process.env.ALEXA_MCP_DEFAULT_DEVICE;
+    else process.env.ALEXA_MCP_DEFAULT_DEVICE = saved;
+  }
+};
+
+test("a text command without a device runs on the first online Echo, not an offline one", async () => {
+  assert.deepEqual(await textCommandTarget({}), { serial: "fam1", type: "ECHO4" });
+  assert.deepEqual(await textCommandTarget({}, ""), { serial: "fam1", type: "ECHO4" });
+});
+
+test("ALEXA_MCP_DEFAULT_DEVICE sets the default Echo, and an unknown name fails the write", async () => {
+  assert.deepEqual(await textCommandTarget({}, "Kitchen"), { serial: "kit1", type: "SHOW" });
+  await assert.rejects(textCommandTarget({}, "Attic"), /ALEXA_MCP_DEFAULT_DEVICE: No Alexa device is named "Attic"/);
+});
+
+test("an action's device picks its Echo by name or serial", async () => {
+  assert.deepEqual(await textCommandTarget({ device: "kitchen" }, "Family Room"), { serial: "kit1", type: "SHOW" });
+  assert.deepEqual(await textCommandTarget({ device: "base1" }), { serial: "base1", type: "DOT" });
+  await assert.rejects(textCommandTarget({ device: "Attic" }), /No Alexa device is named "Attic"/);
+});
+
+test("an action's device conflicts with a serial in its payload and needs a text command", async () => {
+  await assert.rejects(
+    textCommandTarget({ device: "Kitchen", operationPayload: { deviceSerialNumber: "fam1" } }),
+    /not both/,
+  );
+  await assert.rejects(
+    writeRoutine(fakeAlexa({}, HOUSE), {
+      name: "R",
+      trigger: { kind: "utterance", utterance: "connector test" },
+      actions: [{ type: "Alexa.Sound", device: "Kitchen", operationPayload: { soundStringId: "x" } }],
+      dryRun: true,
+    }),
+    /applies only to Alexa\.TextCommand/,
+  );
+});
+
+test("a serial given without its deviceType gets that device's own type", async () => {
+  assert.deepEqual(
+    await textCommandTarget({ operationPayload: { deviceSerialNumber: "kit1" } }),
+    { serial: "kit1", type: "SHOW" },
+  );
 });
