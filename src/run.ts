@@ -10,11 +10,12 @@ import type { McpServer } from "@modelcontextprotocol/server";
 import { createHttpApp, parseList } from "./http.js";
 import { createIdentityGate, pomeriumConfigFromEnv } from "./pomerium.js";
 import { amazonReachable, probeLogin, resetAlexa } from "./session.js";
+import { LOGIN_COMMAND } from "./alexa.js";
 import { AUTH_PATH } from "./store.js";
 import { startLoginWatch, type LoginWatch } from "./watchdog.js";
 
 const RELOGIN_HINT =
-  "On the Docker host run: ALEXA_MCP_PROXY_IP=<host LAN IP> docker compose run --rm --service-ports alexa-mcp-auth " +
+  `On the Docker host run: ${LOGIN_COMMAND} ` +
   "- then open http://<host LAN IP>:3456/ in a browser on your network (not one with the Alexa app). " +
   "The server picks the new login up by itself.";
 

@@ -1,13 +1,14 @@
 /**
- * One-time Amazon login, run by the compose `alexa-mcp-auth` service:
+ * One-time Amazon login, run on the Docker host as LOGIN_COMMAND:
  *
- *   ALEXA_MCP_PROXY_IP=<host LAN IP> docker compose run --rm --service-ports alexa-mcp-auth
+ *   docker run --rm -it -v alexa-mcp-data:/data -p <host LAN IP>:3456:3456 \
+ *     -e ALEXA_MCP_PROXY_IP=<host LAN IP> ghcr.io/jb09/alexa-mcp:latest node dist/auth-cli.js
  *
  * Starts the login proxy, shows the URL, and waits for the login. After a
  * successful login a smoke test (device list) runs and the token is stored on
  * the alexa-mcp-data volume, where the running server picks it up.
  */
-import { defaultConfig, initAlexa } from "./alexa.js";
+import { LOGIN_COMMAND, defaultConfig, initAlexa } from "./alexa.js";
 import { AUTH_PATH, hasAuth } from "./store.js";
 
 async function main() {
@@ -15,21 +16,22 @@ async function main() {
   cfg.logger = (msg: string) => console.error(`  ... ${msg}`);
 
   // The URL we print MUST use proxyOwnIp — alexa-cookie2 builds its redirect
-  // URLs with it, and proxyOwnIp must byte-match the browser URL. Compose
-  // passes ALEXA_MCP_PROXY_IP (the Docker host's LAN IP) through, or "" when unset.
-  const displayIp = cfg.proxyOwnIp;
+  // URLs with it, and proxyOwnIp must byte-match the browser URL. Only the
+  // Docker host's LAN IP works: unset, the config would fall back to
+  // 127.0.0.1, which inside the container is the container itself.
+  const displayIp = (process.env.ALEXA_MCP_PROXY_IP ?? "").trim();
+  cfg.proxyOwnIp = displayIp;
 
   const alreadyAuthed = hasAuth();
 
-  // Set but empty (the compose login service without ALEXA_MCP_PROXY_IP): the
-  // login page would point at "http://:3456/" and never finish. Checked even
-  // when a token exists: a re-login starts from the old, refused token, and
-  // the library falls back to that same login page.
+  // Unset or empty: the login page would point at a URL no browser can reach
+  // and never finish. Checked even when a token exists: a re-login starts from
+  // the old, refused token, and the library falls back to that same page.
   if (!displayIp) {
     console.error(
-      "ALEXA_MCP_PROXY_IP is empty. Set it to the Docker host's LAN IP " +
-        "(the browser URL must be exactly http://<that IP>:" + cfg.proxyPort + "/), e.g.\n" +
-        "  ALEXA_MCP_PROXY_IP=192.168.1.10 docker compose run --rm --service-ports alexa-mcp-auth",
+      "ALEXA_MCP_PROXY_IP is not set. Set it to the Docker host's LAN IP " +
+        "(the browser URL must be exactly http://<that IP>:" + cfg.proxyPort + "/), e.g.\n  " +
+        LOGIN_COMMAND.replaceAll("<host LAN IP>", "192.168.1.10"),
     );
     process.exit(1);
   }

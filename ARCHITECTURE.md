@@ -1,12 +1,13 @@
 # Architecture & implementation notes
 
-Technical notes for `alexa-mcp`, verified against `alexa-remote2@8.1.0`. Useful if you want to
+Technical notes for `alexa-mcp`, verified against `alexa-remote2@8.1.1`. Useful if you want to
 extend it or understand the non-obvious bits of Amazon's internal Alexa API.
 
 ## Stack
 
 - **Docker only.** The image (`node:22-slim`, non-root, token on the `/data` volume) is the one
-  supported way to run it; `docker-compose.yml` runs the server and the one-off login container.
+  supported way to run it; `docker-compose.yml` runs the server, and the one-time login is a
+  separate `docker run --rm -it` of the same image (so the login is not part of the stack).
 - **TypeScript / Node ≥ 20.** Compiled with `tsc` to `dist/` inside the image build, run on plain
   Node — no bundler, no `tsx`. (Node can strip types natively, but it does not rewrite `.js`
   import specifiers to `.ts`, so the compiled-output path is used.) Development: `npm ci` then
@@ -22,8 +23,10 @@ extend it or understand the non-obvious bits of Amazon's internal Alexa API.
 ## Authentication flow
 
 The server never starts a login proxy itself — it only ever loads a persisted token. Logging in
-is a separate one-time step in its own container
-(`docker compose run --rm --service-ports alexa-mcp-auth`, which runs `node dist/auth-cli.js`).
+is a separate one-time step in its own short-lived container
+(`docker run --rm -it -v alexa-mcp-data:/data -p <host LAN IP>:3456:3456 -e ALEXA_MCP_PROXY_IP=<host LAN IP>
+ghcr.io/jb09/alexa-mcp:latest node dist/auth-cli.js`; the exact text is `LOGIN_COMMAND` in `src/alexa.ts`,
+which every re-login message quotes).
 
 ### Proxy login (one-time)
 
@@ -276,7 +279,7 @@ src/
   session.ts   # the one shared client, login probe, Amazon reachability
   watchdog.ts  # login watch and re-login alerts
   store.ts     # field-agnostic token persistence (/data/alexa.json, 0600, atomic)
-  auth-cli.ts  # the alexa-mcp-auth container: interactive proxy login + device-list check
+  auth-cli.ts  # the one-time login (docker run): interactive proxy login + device-list check
 ```
 
 ## Transport

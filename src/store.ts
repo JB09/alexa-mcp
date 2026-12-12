@@ -26,7 +26,7 @@ export function loadAuth(path: string = AUTH_PATH): CookieData | undefined {
     return JSON.parse(raw) as CookieData;
   } catch (err) {
     // Name only: a JSON.parse message quotes part of the file (the token).
-    console.error(`[store] Could not read ${path} (${(err as Error).name}); log in again with the alexa-mcp-auth container.`);
+    console.error(`[store] Could not read ${path} (${(err as Error).name}); run the one-time login again.`);
     return undefined;
   }
 }
