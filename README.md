@@ -146,6 +146,11 @@ the app tends to hand the login over to the app). Away from home you need a VPN 
 the login page cannot go through Pomerium, because the login library builds its URLs as
 `http://<ALEXA_MCP_PROXY_IP>:3456/`.
 
+**"Can't establish a secure connection" after entering the email.** Amazon's sign-in page tells
+the browser to switch to HTTPS, and the login page only speaks HTTP. `alexa-cookie2` 5.0.7 removes
+that instruction; an older image does not. Run `docker pull ghcr.io/jb09/alexa-mcp:latest` and
+start the login again.
+
 ### Getting told to log in again
 
 The server checks every hour (`ALEXA_MCP_LOGIN_CHECK_MS`) that Amazon still accepts

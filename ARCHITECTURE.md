@@ -1,6 +1,6 @@
 # Architecture & implementation notes
 
-Technical notes for `alexa-mcp`, verified against `alexa-remote2@8.1.1`. Useful if you want to
+Technical notes for `alexa-mcp`, verified against `alexa-remote2@8.1.1` (with `alexa-cookie2@5.0.7`). Useful if you want to
 extend it or understand the non-obvious bits of Amazon's internal Alexa API.
 
 ## Stack
