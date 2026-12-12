@@ -38,7 +38,7 @@ VOLUME ["/data"]
 
 # 8080: MCP over HTTP (/mcp) and /healthz.
 # 3456: the one-time Amazon login proxy (`node dist/auth-cli.js`); only the
-#       compose `alexa-mcp-auth` service publishes it, and only while it runs.
+#       `docker run -p <host LAN IP>:3456:3456` publishes it, and only while it runs.
 EXPOSE 8080 3456
 
 HEALTHCHECK --interval=30s --timeout=5s --start-period=10s --retries=3 \

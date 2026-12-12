@@ -97,7 +97,13 @@ test("with no token a tool call says there is no login yet and gives the full re
     assert.ok(res.isError);
     assert.match(text, /There is no Amazon login yet/);
     // The Docker login needs the host's LAN IP; a command without it would fail.
-    assert.match(text, /ALEXA_MCP_PROXY_IP=<host LAN IP> docker compose run --rm --service-ports alexa-mcp-auth/);
+    assert.ok(
+      text.includes(
+        "docker run --rm -it -v alexa-mcp-data:/data -p <host LAN IP>:3456:3456 " +
+          "-e ALEXA_MCP_PROXY_IP=<host LAN IP> ghcr.io/jb09/alexa-mcp:latest node dist/auth-cli.js",
+      ),
+      text,
+    );
     assert.doesNotMatch(text, /refused the stored login/);
   });
 });

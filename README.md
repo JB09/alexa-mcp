@@ -94,30 +94,38 @@ cp .env.example .env          # US defaults; writes off
 docker compose up -d          # pulls the image; needs the external `pomerium` network to exist
 ```
 
-**One-time login** (writes the token into the `alexa-mcp-data` volume):
+### One-time login
+
+The login is a separate, one-off container, not part of the compose stack, so it works the same
+under Compose and Portainer. Run it on the Docker host once the stack is up; it writes the token
+into the `alexa-mcp-data` volume:
 
 ```bash
-ALEXA_MCP_PROXY_IP=<host-lan-ip> docker compose run --rm --service-ports alexa-mcp-auth
+docker run --rm -it -v alexa-mcp-data:/data -p <host-lan-ip>:3456:3456 \
+  -e ALEXA_MCP_PROXY_IP=<host-lan-ip> ghcr.io/jb09/alexa-mcp:latest node dist/auth-cli.js
 ```
 
 Open `http://<host-lan-ip>:3456/` in a browser on a machine **without** the Alexa app installed
 and sign in (Amazon requires app-based 2FA). Port 3456 is published on that LAN address only by
-this one-off container, so it closes again when the login finishes. The running server picks the
-token up by itself (within 30 seconds, or on the next tool call) and refreshes it in the volume
-every 4 days. Put `ALEXA_MCP_PROXY_IP=<host-lan-ip>` in `.env` and the command shortens to
-`docker compose run --rm --service-ports alexa-mcp-auth`.
+this container, which removes itself when the login finishes. The running server picks the token
+up by itself (within 30 seconds, or on the next tool call) and refreshes it in the volume every 4
+days. Add `-e ALEXA_MCP_AMAZON_PAGE=…` (and `-e ALEXA_MCP_PROXY_LANGUAGE=…`) for an account
+outside the US. The command needs the volume to be named `alexa-mcp-data`, as the compose file
+names it.
 
 Amazon lists the login as a device named "&lt;your first name&gt;'s alexa-mcp" under *Manage Your
-Content and Devices* (set `ALEXA_MCP_DEVICE_NAME` before the first login to change it). The login
+Content and Devices* (add `-e ALEXA_MCP_DEVICE_NAME=<name>` to the first login to change it). The login
 keeps that name for good, also when you log in again after Amazon refuses it (a re-login registers
 the same device again). To rename it later, start over with the server stopped (a running server
 would write its old token back at the next renewal):
 
 ```bash
-docker compose stop alexa-mcp
-docker compose run --rm --entrypoint rm alexa-mcp-auth /data/alexa.json   # delete the token
-ALEXA_MCP_DEVICE_NAME=<new name> ALEXA_MCP_PROXY_IP=<host-lan-ip> docker compose run --rm --service-ports alexa-mcp-auth
-docker compose start alexa-mcp
+docker stop alexa-mcp
+docker run --rm -v alexa-mcp-data:/data ghcr.io/jb09/alexa-mcp:latest rm /data/alexa.json   # delete the token
+docker run --rm -it -v alexa-mcp-data:/data -p <host-lan-ip>:3456:3456 \
+  -e ALEXA_MCP_PROXY_IP=<host-lan-ip> -e ALEXA_MCP_DEVICE_NAME=<new name> \
+  ghcr.io/jb09/alexa-mcp:latest node dist/auth-cli.js
+docker start alexa-mcp
 ```
 
 and remove the old entry in your Amazon account.
@@ -315,31 +323,34 @@ requires an explicit `confirm: true` argument.
 
 ## Configuration (environment variables)
 
-Set these in `.env`; `docker-compose.yml` passes them to the container. The defaults are for a US
-account. For another country set the login domain, language, marketplace and time zone together,
-for example the UK:
+Set the server's variables in `.env`; `docker-compose.yml` passes them to the container. The
+one-time login does not read `.env`: the variables marked *(login)* go on the login command as
+`-e` flags. The defaults are for a US account. For another country set the login domain,
+language, marketplace and time zone together, for example the UK:
 
 ```bash
+# .env (server)
 ALEXA_MCP_AMAZON_PAGE=amazon.co.uk
 ALEXA_MCP_ACCEPT_LANGUAGE=en-GB
 ALEXA_MCP_MARKETPLACE_ID=A1F83G8C2ARO7P
 ALEXA_MCP_TIMEZONE=Europe/London
-ALEXA_MCP_PROXY_LANGUAGE=en_GB
 ```
+
+and add `-e ALEXA_MCP_AMAZON_PAGE=amazon.co.uk -e ALEXA_MCP_PROXY_LANGUAGE=en_GB` to the login command.
 
 | Variable | Default | Purpose |
 |---|---|---|
-| `ALEXA_MCP_AMAZON_PAGE` | `amazon.com` | Login region (e.g. `amazon.ca`, `amazon.co.uk`) |
+| `ALEXA_MCP_AMAZON_PAGE` | `amazon.com` | Amazon region (e.g. `amazon.ca`, `amazon.co.uk`). Server and *(login)* |
 | `ALEXA_MCP_ACCEPT_LANGUAGE` | `en-US` | Accept-Language header; its first tag is the locale of created/updated routines |
-| `ALEXA_MCP_PROXY_LANGUAGE` | `en_US` | Language of the Amazon login page (e.g. `es_US`) |
+| `ALEXA_MCP_PROXY_LANGUAGE` | `en_US` | *(login)* Language of the Amazon login page (e.g. `es_US`) |
 | `ALEXA_MCP_MARKETPLACE_ID` | `ATVPDKIKX0DER` (US) | Marketplace of voice triggers (e.g. `A2EUQ1WTGCTBG2` for amazon.ca) |
 | `ALEXA_MCP_TIMEZONE` | `America/New_York` | Default time zone of scheduled routines (e.g. `America/Chicago`, `America/Denver`, `America/Los_Angeles`) |
-| `ALEXA_MCP_PROXY_IP` | – (required for the login) | The Docker host's LAN IP; the login page is `http://<this>:3456/` |
-| `ALEXA_MCP_PROXY_PORT` | `3456` | Port of the login page (fixed in the compose file) |
+| `ALEXA_MCP_PROXY_IP` | – (required) | *(login)* The Docker host's LAN IP; the login page is `http://<this>:3456/` |
+| `ALEXA_MCP_PROXY_PORT` | `3456` | *(login)* Port of the login page inside the container; keep it matching the `-p` mapping |
 | `ALEXA_MCP_REFRESH_MS` | `345600000` (4 d) | Token refresh interval |
 | `ALEXA_MCP_LOGIN_CHECK_MS` | `3600000` (1 h) | How often to check that Amazon still accepts the login. `0` = off |
 | `ALEXA_MCP_ALERT_WEBHOOK` | – | URL that gets a JSON POST when a re-login is needed and when the login works again (e.g. a Home Assistant webhook). Never logged |
-| `ALEXA_MCP_DEVICE_NAME` | `alexa-mcp` | Name of the device the login registers; Amazon shows "&lt;first name&gt;'s &lt;name&gt;". Applies to a login from scratch (no token file) |
+| `ALEXA_MCP_DEVICE_NAME` | `alexa-mcp` | *(login)* Name of the device the login registers; Amazon shows "&lt;first name&gt;'s &lt;name&gt;". Applies to a login from scratch (no token file) |
 | `ALEXA_MCP_ALLOW_WRITE` | – | `1` enables the destructive tools |
 | `ALEXA_MCP_AUTH_PATH` | `/data/alexa.json` | Token file location (on the `alexa-mcp-data` volume) |
 | `TOOLS_LIST_TTL_MS` | `3600000` (1 h) | How long a 2026-07-28 client may cache `tools/list` (`cacheScope: public`: the list is the same for every caller). After switching `ALEXA_MCP_ALLOW_WRITE`, reconnect the client or it may show the old tool list until this runs out |
@@ -358,12 +369,12 @@ ALEXA_MCP_PROXY_LANGUAGE=en_GB
   (mode `0600`). It is never logged or committed —
   the Alexa libraries' own debug output (which includes the token and cookies) is filtered before
   it reaches a log. Treat that file, and backups of the volume, like a password.
-- The login page is published only by the one-off `alexa-mcp-auth` container, only on
-  `ALEXA_MCP_PROXY_IP`, and only while that container runs.
+- The login page is published only by the one-off login container, only on the host LAN IP you
+  give it, and only while that container runs.
 - To fully sign out, remove the registered device, "&lt;your first name&gt;'s alexa-mcp", from
-  *Amazon → Manage Your Content and Devices* (that revokes the login), then
-  `docker compose stop alexa-mcp` and delete the token with
-  `docker compose run --rm --entrypoint rm alexa-mcp-auth /data/alexa.json`.
+  *Amazon → Manage Your Content and Devices* (that revokes the login), then `docker stop alexa-mcp`
+  and delete the token with
+  `docker run --rm -v alexa-mcp-data:/data ghcr.io/jb09/alexa-mcp:latest rm /data/alexa.json`.
 
 ## Known limitations
 

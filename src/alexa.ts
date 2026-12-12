@@ -16,6 +16,15 @@ import { redactingLogger } from "./util.js";
  * refreshed token stays persisted.
  */
 
+/**
+ * The one-time Amazon login as run on the Docker host. A plain `docker run`
+ * rather than a compose service, so it works the same under Compose and
+ * Portainer; the token volume must be named alexa-mcp-data.
+ */
+export const LOGIN_COMMAND =
+  "docker run --rm -it -v alexa-mcp-data:/data -p <host LAN IP>:3456:3456 " +
+  "-e ALEXA_MCP_PROXY_IP=<host LAN IP> ghcr.io/jb09/alexa-mcp:latest node dist/auth-cli.js";
+
 export interface AlexaConfig {
   amazonPage: string;        // e.g. "amazon.com"
   acceptLanguage: string;    // e.g. "en-US" (Accept-Language header)
@@ -111,8 +120,8 @@ export interface InitResult {
  *
  * @param interactive  When false and no token exists -> reject instead of
  *                     starting a proxy (the MCP server must never pop a login
- *                     prompt; it should fail loudly and tell the user to log
- *                     in with the alexa-mcp-auth container).
+ *                     prompt; it should fail loudly and tell the user to run
+ *                     the one-time login, LOGIN_COMMAND).
  */
 export function initAlexa(
   cfg: AlexaConfig = defaultConfig(),
@@ -123,7 +132,7 @@ export function initAlexa(
   if (!stored && !interactive) {
     return Promise.reject(
       new Error(
-        `No Alexa auth found (${AUTH_PATH}). Log in once with the alexa-mcp-auth container.`,
+        `No Alexa auth found (${AUTH_PATH}). Run the one-time login first.`,
       ),
     );
   }
@@ -212,7 +221,7 @@ export function initAlexa(
           // or every retry would leave another one behind.
           if (!interactive) stopClient(alexa);
           if (!interactive && isProxyPrompt(err)) {
-            reject(new Error("Alexa token expired/invalid — re-login needed (alexa-mcp-auth container)."));
+            reject(new Error("Alexa token expired/invalid — re-login needed."));
           } else {
             reject(err);
           }

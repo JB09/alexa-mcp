@@ -5,7 +5,11 @@
 # authorization proxy (Pomerium in MCP mode) must front it. See README.md.
 #
 # The Amazon token is not an env var: it lives in the `alexa-mcp-data` volume,
-# written once by the `alexa-mcp-auth` login below and refreshed by the server.
+# written once by the one-time login and refreshed by the server. The login is
+# a separate `docker run` on the Docker host, not a service here (README):
+#
+#   docker run --rm -it -v alexa-mcp-data:/data -p <host-lan-ip>:3456:3456 \
+#     -e ALEXA_MCP_PROXY_IP=<host-lan-ip> ghcr.io/jb09/alexa-mcp:latest node dist/auth-cli.js
 
 services:
   alexa-mcp:
@@ -27,9 +31,8 @@ services:
       ALEXA_MCP_ACCEPT_LANGUAGE: ${ALEXA_MCP_ACCEPT_LANGUAGE:-en-US}
       ALEXA_MCP_MARKETPLACE_ID: ${ALEXA_MCP_MARKETPLACE_ID:-ATVPDKIKX0DER}
       ALEXA_MCP_TIMEZONE: ${ALEXA_MCP_TIMEZONE:-America/New_York}
-      ALEXA_MCP_PROXY_LANGUAGE: ${ALEXA_MCP_PROXY_LANGUAGE:-en_US}
       # If a stored token ever stops refreshing, the library may start its login
-      # proxy; keep that on loopback here (log in with alexa-mcp-auth instead).
+      # proxy; keep that on loopback here (the one-time login runs separately).
       ALEXA_MCP_PROXY_BIND: 127.0.0.1
       # App-layer check of Pomerium's identity assertion (defense in depth).
       REQUIRE_POMERIUM_IDENTITY: ${REQUIRE_POMERIUM_IDENTITY:-false}
@@ -69,38 +72,10 @@ services:
       retries: 3
       start_period: 10s
 
-  # One-time Amazon login. Never started by `docker compose up` (profile);
-  # run it explicitly, finish the login in a browser, and it exits:
-  #
-  #   docker compose run --rm --service-ports alexa-mcp-auth
-  #
-  # Port 3456 is published on the Docker host's LAN address only, and only while this
-  # runs — closing it again is just the container exiting.
-  alexa-mcp-auth:
-    image: ${IMAGE:-ghcr.io/jb09/alexa-mcp:latest}
-    profiles: ["auth"]
-    command: ["node", "dist/auth-cli.js"]
-    environment:
-      ALEXA_MCP_AUTH_PATH: /data/alexa.json
-      ALEXA_MCP_AMAZON_PAGE: ${ALEXA_MCP_AMAZON_PAGE:-amazon.com}
-      ALEXA_MCP_ACCEPT_LANGUAGE: ${ALEXA_MCP_ACCEPT_LANGUAGE:-en-US}
-      ALEXA_MCP_PROXY_LANGUAGE: ${ALEXA_MCP_PROXY_LANGUAGE:-en_US}
-      # The Docker host's LAN IP. The browser URL must match it byte for byte:
-      # http://<this>:3456/ . Left empty, the login refuses to start. (Not `:?`:
-      # that would block `docker compose up` for the server as well.)
-      ALEXA_MCP_PROXY_IP: ${ALEXA_MCP_PROXY_IP:-}
-      # Amazon lists the login as "<first name>'s <this>"; empty = alexa-mcp.
-      ALEXA_MCP_DEVICE_NAME: ${ALEXA_MCP_DEVICE_NAME:-}
-      ALEXA_MCP_PROXY_PORT: "3456"
-      ALEXA_MCP_PROXY_BIND: 0.0.0.0
-    ports:
-      - "${ALEXA_MCP_PROXY_IP:-127.0.0.1}:3456:3456"
-    volumes:
-      - alexa-mcp-data:/data
-
 volumes:
   alexa-mcp-data:
-    name: ${DATA_VOLUME:-alexa-mcp-data}
+    # Fixed name (no project prefix): the one-time login mounts it by this name.
+    name: alexa-mcp-data
 
 networks:
   proxy:

@@ -3,7 +3,7 @@
  *
  * Read-only by default. Destructive tools (trigger/delete) are only registered
  * when ALEXA_MCP_ALLOW_WRITE=1. The server NEVER starts a proxy login; if the
- * token is missing, the tools say how to log in with the alexa-mcp-auth container.
+ * token is missing, the tools give the one-time login command (LOGIN_COMMAND).
  *
  * `createServer()` returns a fresh McpServer with every tool registered. It is
  * the server factory the MCP SDK (2.x) asks for: the stateless HTTP handler
@@ -16,7 +16,7 @@ import { realpathSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { z } from "zod";
 import type AlexaRemote from "alexa-remote2";
-import { needsRelogin } from "./alexa.js";
+import { LOGIN_COMMAND, needsRelogin } from "./alexa.js";
 import { getAlexa, resetAlexa } from "./session.js";
 import {
   writeRoutine,
@@ -1159,8 +1159,7 @@ if (ALLOW_WRITE) {
 }
 
 const RELOGIN_STEPS =
-  "Log in (one time): on the Docker host run " +
-  "`ALEXA_MCP_PROXY_IP=<host LAN IP> docker compose run --rm --service-ports alexa-mcp-auth`, then open " +
+  `Log in (one time): on the Docker host run \`${LOGIN_COMMAND}\`, then open ` +
   "http://<host LAN IP>:3456/ in a browser on your network (not one with the Alexa app). No restart needed afterwards.";
 
 function hint(e: any): string {
