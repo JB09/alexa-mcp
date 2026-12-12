@@ -27,7 +27,7 @@ import {
   normalizeUtterances,
   type TriggerSpec,
 } from "./routines.js";
-import { flattenAppliances, collectRoutineTargets } from "./util.js";
+import { flattenAppliances, collectRoutineTargets, mapSmarthomeEntities } from "./util.js";
 import { run } from "./run.js";
 
 const ALLOW_WRITE = process.env.ALEXA_MCP_ALLOW_WRITE === "1";
@@ -177,24 +177,20 @@ server.registerTool(
   "alexa_list_scenes",
   {
     title: "List scenes / smart-home entities",
-    description: "Smart-home entities including scenes usable as routine actions.",
-    inputSchema: z.object({ filter: z.string().optional() }),
+    description:
+      "Smart-home entities usable as routine actions, each with name, type and id. type is " +
+      "Amazon's category: SCENE, GROUP (a room or group), APPLIANCE (one device), or a " +
+      "VIRTUAL… value for Amazon's automatic groups such as \"Lights\". One name can belong " +
+      "to several entities (a group and a device both called \"Kitchen\"), so check type " +
+      "before using a name. Pass type: \"SCENE\" to list only scenes. filter matches " +
+      "anywhere in the raw record.",
+    inputSchema: z.object({ filter: z.string().optional(), type: z.string().optional() }),
   },
-  async ({ filter }) => {
+  async ({ filter, type }) => {
     try {
       const alexa = await getAlexa();
       const res: any = await call((cb) => alexa.getSmarthomeEntities(cb));
-      let list = Array.isArray(res) ? res : [];
-      if (filter) {
-        const f = filter.toLowerCase();
-        list = list.filter((e: any) => JSON.stringify(e).toLowerCase().includes(f));
-      }
-      const mapped = list.map((e: any) => ({
-        name: e.friendlyName ?? e.displayName ?? e.name,
-        entityType: e.entityType ?? e.type,
-        id: e.id ?? e.entityId ?? e.applianceId,
-      }));
-      return ok(mapped);
+      return ok(mapSmarthomeEntities(res, { filter, type }));
     } catch (e: any) {
       return fail(hint(e));
     }

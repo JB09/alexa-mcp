@@ -261,7 +261,7 @@ opt-in label) or `docker compose pull && docker compose up -d`.
 | `alexa_list_devices` | Registered Echos / apps / Fire TVs | no |
 | `alexa_list_routines` | All routines: id, name, status, `phrases` (every voice phrase), raw triggers | no |
 | `alexa_get_routine` | One routine as raw JSON (incl. action sequence) | no |
-| `alexa_list_scenes` | Smart-home entities incl. scenes | no |
+| `alexa_list_scenes` | Smart-home entities with name, `type` and id. `type` is Amazon's category: `SCENE`, `GROUP`, `APPLIANCE` (one device) or a `VIRTUAL…` automatic group. `type: "SCENE"` lists only scenes | no |
 | `alexa_get_activity` | Activity history (customer-history-records) | no |
 | `alexa_list_smarthome_devices` | Smart-home devices with source (skill/Matter) + entity id — find orphans | no |
 | `alexa_audit_broken_references` | Find routines whose action targets a device/scene/group that no longer exists | no |

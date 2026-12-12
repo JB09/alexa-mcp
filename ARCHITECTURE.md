@@ -125,7 +125,7 @@ server or the libraries ever deletes the file.
 | Devices | `GET /api/devices-v2/device?cached=true` | `getDevices` |
 | Routines | `GET /api/behaviors/v2/automations?limit=` | `getAutomationRoutines(limit)` |
 | Execute routine | `POST /api/behaviors/preview` | `executeAutomationRoutine(serial, routineObj)` |
-| Smart-home entities / scenes | `GET /api/behaviors/entities?skillId=amzn1.ask.1p.smarthome` | `getSmarthomeEntities` |
+| Smart-home entities / scenes (category in `providerData.categoryType`) | `GET /api/behaviors/entities?skillId=amzn1.ask.1p.smarthome` | `getSmarthomeEntities` |
 | Smart-home devices | `GET /api/phoenix` (nested) | `getSmarthomeDevices` |
 | Delete smart-home device | `DELETE /api/phoenix/appliance/{id}` | `deleteSmarthomeDevice` |
 | Activity history | `GET …/alexa-privacy/apd/rvh/customer-history-records-v2` | `getCustomerHistoryRecords` |
