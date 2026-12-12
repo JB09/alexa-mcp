@@ -42,7 +42,18 @@ export interface AccountContext {
   echoSerial?: string;
   /** getDevices' list, for resolving an action's `device` by name or serial. */
   devices?: any[];
+  /** True when ALEXA_MCP_DEFAULT_DEVICE chose the default Echo. */
+  echoConfigured?: boolean;
 }
+
+/**
+ * Amazon's placeholders for "the Echo you spoke to", as the Alexa app stores
+ * them. Only a voice trigger has such an Echo.
+ */
+export const SPOKEN_TO_ECHO = {
+  deviceSerialNumber: "ALEXA_CURRENT_DSN",
+  deviceType: "ALEXA_CURRENT_DEVICE_TYPE",
+} as const;
 
 function raw<T = any>(
   alexa: AlexaRemote,
@@ -103,7 +114,8 @@ export function routineLocale(value: string | undefined = process.env.ALEXA_MCP_
 /**
  * Resolves customerId / marketplace / the default Echo from the account. The
  * default Echo is ALEXA_MCP_DEFAULT_DEVICE when set, else the first online Echo
- * (see pickDefaultEcho).
+ * (see pickDefaultEcho). A voice routine's text command uses it only when the
+ * setting chose it; otherwise it runs on the Echo you spoke to.
  */
 export async function accountContext(
   alexa: AlexaRemote,
@@ -121,7 +133,14 @@ export async function accountContext(
     echoDeviceType: echo?.deviceType,
     echoSerial: echo?.serialNumber,
     devices,
+    echoConfigured: Boolean(defaultDevice),
   };
+}
+
+/** Whether every trigger of a stored routine is a voice phrase. */
+export function isVoiceRoutine(routine: any): boolean {
+  const triggers: any[] = routine?.triggers ?? [];
+  return triggers.length > 0 && triggers.every((t) => t?.type === "CustomUtterance");
 }
 
 /** Validate an action and return the server-normalized operationPayload (object). */
@@ -288,7 +307,8 @@ export async function writeRoutine(
   if (!ctx.customerId) throw new Error("Could not resolve customerId from the account.");
 
   const trigger = buildTrigger(opts.trigger, ctx);
-  const sequence = buildSequence(await buildActionNodes(alexa, opts.actions, ctx));
+  const voice = opts.trigger.kind === "utterance";
+  const sequence = buildSequence(await buildActionNodes(alexa, opts.actions, ctx, voice));
   const body = buildBody({ name: opts.name, status: opts.status ?? "ENABLED", trigger, sequence, behaviorId: opts.behaviorId });
 
   const path = opts.behaviorId
@@ -307,8 +327,18 @@ export async function writeRoutine(
   return res;
 }
 
-/** Fill account defaults into each action, validate it, and wrap it as a node. */
-async function buildActionNodes(alexa: AlexaRemote, actions: ActionSpec[], ctx: AccountContext): Promise<any[]> {
+/**
+ * Fill account defaults into each action, validate it, and wrap it as a node.
+ * A text command that names no Echo runs on the Echo you spoke to when `voice`
+ * (the routine has only voice triggers) and ALEXA_MCP_DEFAULT_DEVICE is unset;
+ * otherwise on the default Echo.
+ */
+async function buildActionNodes(
+  alexa: AlexaRemote,
+  actions: ActionSpec[],
+  ctx: AccountContext,
+  voice: boolean,
+): Promise<any[]> {
   const nodes: any[] = [];
   for (const a of actions) {
     const op: Record<string, unknown> = { ...a.operationPayload };
@@ -330,6 +360,10 @@ async function buildActionNodes(alexa: AlexaRemote, actions: ActionSpec[], ctx: 
         // A serial alone: take its own model, not the default Echo's.
         const d = (ctx.devices ?? []).find((x) => x?.serialNumber === op.deviceSerialNumber);
         if (d) op.deviceType = d.deviceType;
+      }
+      if (op.deviceSerialNumber == null && op.deviceType == null && voice && !ctx.echoConfigured) {
+        op.deviceSerialNumber = SPOKEN_TO_ECHO.deviceSerialNumber;
+        op.deviceType = SPOKEN_TO_ECHO.deviceType;
       }
       if (op.deviceSerialNumber == null && ctx.echoSerial) op.deviceSerialNumber = ctx.echoSerial;
       if (op.deviceType == null && ctx.echoDeviceType) op.deviceType = ctx.echoDeviceType;
@@ -380,8 +414,10 @@ export async function updateRoutine(
   const triggerJsons = opts.trigger
     ? [JSON.stringify(buildTrigger(opts.trigger, ctx))]
     : encodeExistingTriggers(r);
+  // The trigger the routine will have decides whether it has an Echo you spoke to.
+  const voice = opts.trigger ? opts.trigger.kind === "utterance" : isVoiceRoutine(r);
   const sequence = opts.actions?.length
-    ? buildSequence(await buildActionNodes(alexa, opts.actions, ctx))
+    ? buildSequence(await buildActionNodes(alexa, opts.actions, ctx, voice))
     : await rebuildSequence(alexa, r);
 
   const body = {

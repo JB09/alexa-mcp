@@ -693,9 +693,10 @@ if (ALLOW_WRITE) {
         "/operation/validate. For Alexa.TextCommand pass operationPayload {text}, e.g. " +
         "{text: 'turn on Movie Time'} to run a Home Assistant script exposed as a scene. A text " +
         "command runs on one Echo: name it with the action's device (a name or serial from " +
-        "alexa_list_devices, e.g. device: 'Family Room'); without one, ALEXA_MCP_DEFAULT_DEVICE " +
-        "is used if set, else the first online Echo. deviceType/deviceSerialNumber/locale/" +
-        "customerId are filled in. Check " +
+        "alexa_list_devices, e.g. device: 'Family Room'). Without one, a voice routine's text " +
+        "command runs on the Echo you spoke to and a scheduled routine's on the first online " +
+        "Echo; ALEXA_MCP_DEFAULT_DEVICE, if set, replaces both. deviceType/deviceSerialNumber/" +
+        "locale/customerId are filled in. Check " +
         "alexa_list_routines first: a phrase already used by another routine conflicts. " +
         "dryRun returns the body without sending it. Requires confirm:true.",
       inputSchema: routineWriteShape,

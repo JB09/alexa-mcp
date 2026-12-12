@@ -212,8 +212,11 @@ POST /api/behaviors/operation/validate
     "operationPayload":"{\"deviceType\":\"…\",\"deviceSerialNumber\":\"…\",\"locale\":\"en-US\",\"customerId\":\"…\",\"text\":\"…\"}" }
   → 200 { "result":"VALID", "operationPayload": <NORMALIZED OBJECT> }
   (deviceType/deviceSerialNumber: the Echo the command runs on. The tools take it from the
-  action's `device`, else ALEXA_MCP_DEFAULT_DEVICE, else the first online Echo — the first Echo
-  in getDevices' list can be offline.)
+  action's `device`, else ALEXA_MCP_DEFAULT_DEVICE, else — for a routine whose triggers are all
+  voice phrases — the placeholders ALEXA_CURRENT_DSN / ALEXA_CURRENT_DEVICE_TYPE ("the device
+  you speak to" in the app; /operation/validate accepts them, verified 2026-12-12), else the
+  first online Echo — the first Echo in getDevices' list can be offline. alexa-remote2's
+  sendSequenceCommand swaps the placeholders for the target Echo when a routine is run by API.)
 
 // B) create (behaviorId omitted; include it + PUT for update)
 POST /api/behaviors/automations
