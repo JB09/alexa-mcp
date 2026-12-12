@@ -31,6 +31,17 @@ async function main() {
 
   const alreadyAuthed = hasAuth();
 
+  // Set but empty (the compose login service without ALEXA_MCP_PROXY_IP):
+  // alexa-cookie2 would silently disable its proxy and the login would hang.
+  if (!alreadyAuthed && !displayIp) {
+    console.error(
+      "ALEXA_MCP_PROXY_IP is empty. Set it to the LAN IP of the machine running the login " +
+        "(the browser URL must be exactly http://<that IP>:" + cfg.proxyPort + "/), e.g.\n" +
+        "  ALEXA_MCP_PROXY_IP=192.168.1.10 docker compose run --rm --service-ports alexa-mcp-auth",
+    );
+    process.exit(1);
+  }
+
   console.error("");
   console.error("===============================================================");
   console.error(" alexa-mcp - login against " + cfg.amazonPage);

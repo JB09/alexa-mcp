@@ -1,5 +1,6 @@
 import AlexaRemote from "alexa-remote2";
-import { loadAuth, saveAuth, CookieData } from "./store.js";
+import { AUTH_PATH, loadAuth, saveAuth, CookieData } from "./store.js";
+import { redactingLogger } from "./util.js";
 
 /**
  * Central alexa-remote2 initialization.
@@ -76,7 +77,7 @@ export function initAlexa(
   if (!stored && !interactive) {
     return Promise.reject(
       new Error(
-        "No Alexa auth found (.auth/alexa.json). Run `npm run auth` first to log in once.",
+        `No Alexa auth found (${AUTH_PATH}). Run \`npm run auth\` first to log in once.`,
       ),
     );
   }
@@ -115,7 +116,9 @@ export function initAlexa(
         proxyLogLevel: "warn",
         bluetooth: false,
         notifications: false,
-        logger: cfg.logger,
+        // Never hand the libraries a raw logger: they log the token file and
+        // cookie values. Lines that might carry credentials are dropped.
+        logger: cfg.logger && redactingLogger(cfg.logger),
         amazonPage: cfg.amazonPage,
         acceptLanguage: cfg.acceptLanguage,
         amazonPageProxyLanguage: cfg.proxyLanguage,

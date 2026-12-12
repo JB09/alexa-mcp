@@ -110,6 +110,15 @@ strings** with different key names (from the app's `Automation.serialize()`):
 - `trigger.serialize()` → `{"@type":"com.amazon.alexa.behaviors.model.Trigger","id":null,"skillId","type","payload"}`
   where **`payload` is itself a JSON STRING** (double-encoded). For a CustomUtterance trigger the
   decoded payload is `{"@type":"…CustomUtteranceTriggerPayload","locale","marketplaceId","utterance","utterances","customerId","person"}`.
+- **Several phrases for one routine** are sent as ONE CustomUtterance trigger whose `utterances`
+  array holds every phrase (primary phrase first, and also in `utterance`), with a one-entry
+  `triggerJsonList`. That matches the shape Amazon's documented Automation API uses for a voice
+  trigger (`payload.utterances`: "list of triggering utterances, in order of preference").
+  **Unverified live** for routines made in the Alexa app: before enabling writes, read a
+  multi-phrase routine with `alexa_get_routine` and confirm its phrases are in one trigger's
+  `utterances` (not split into several triggers). Reads (`routinePhrases`, the `phrases` field of
+  `alexa_list_routines`) and rebuild-based writes (update without a trigger, rename,
+  enable/disable) handle both forms: they re-send every stored trigger unchanged.
 - `sequence.serialize()` → `{"@type":"…Sequence","startNode": <node>}`; 1 action → `startNode` is
   the action node directly, ≥2 → `{"@type":"…SerialNode","nodesToExecute":[…]}`, 0 → a NOOP node.
 - action node → `{"@type":"…OpaquePayloadOperationNode","type","skillId","operationPayload": <OBJECT, not stringified>,"context":null}`.
@@ -203,3 +212,25 @@ src/
   doctor.ts    # `npm run doctor`: config / token / login-URL check (no network)
   smoke.ts     # `npm run smoke`: read devices/routines/scenes with the stored token
 ```
+
+## Transports
+
+`src/index.ts` still holds every tool; `createServer()` returns a fresh `McpServer` with all of
+them registered (the `server.registerTool(...)` calls are recorded once at import and replayed, so
+the tool code keeps upstream's shape and upstream changes merge). When `index.ts` is the process
+entrypoint it calls `run()` (`src/run.ts`), which picks the transport; importing it (tests) only
+gets `createServer()`.
+
+- **stdio** (default): one server for the life of the process.
+- **http** (`ALEXA_MCP_TRANSPORT=http`, `src/http.ts`): stateless Streamable HTTP
+  (`sessionIdGenerator: undefined`). Each POST gets its own `McpServer` + transport — the SDK
+  refuses to reuse a stateless transport and a server connects to one transport at a time — but
+  they all share the module-level alexa-remote2 client, so there is one Amazon session and one
+  token-refresh timer however many requests (or `Mcp-Session-Id`s) arrive. `GET /mcp` is 405.
+  In front of `/mcp`: an optional Host/Origin allowlist (421/403) and an optional check of
+  Pomerium's identity assertion JWT (`src/pomerium.ts`, ES256 via `jose`, 401). The server never
+  reads `Authorization`; Pomerium's MCP mode owns it.
+
+Library logging: alexa-remote2 logs the whole stored registration and alexa-cookie2 logs cookie
+values, so `initAlexa` only ever hands them a logger wrapped in `redactingLogger` (`src/util.ts`),
+which drops any line that could carry a credential.

@@ -129,6 +129,48 @@ export interface UtteranceTrigger {
   utterance: string;
   utterances?: string[]; // all phrase variants (the app allows several); defaults to [utterance]
 }
+
+/**
+ * Trim, drop empties and de-duplicate (case-insensitive, first spelling wins)
+ * across any mix of single phrases and lists, keeping their order.
+ */
+export function normalizeUtterances(...parts: (string | readonly string[] | null | undefined)[]): string[] {
+  const out: string[] = [];
+  const seen = new Set<string>();
+  for (const part of parts) {
+    for (const raw of typeof part === "string" ? [part] : part ?? []) {
+      const u = String(raw).trim().replace(/\s+/g, " ");
+      const key = u.toLowerCase();
+      if (u && !seen.has(key)) {
+        seen.add(key);
+        out.push(u);
+      }
+    }
+  }
+  return out;
+}
+
+/** A read trigger's payload as an object (the read API returns an object; tolerate a string). */
+function triggerPayload(t: any): any {
+  if (typeof t?.payload !== "string") return t?.payload ?? {};
+  try { return JSON.parse(t.payload); } catch { return {}; }
+}
+
+/**
+ * Every voice phrase of a routine as read from getAutomationRoutines, whichever
+ * way Amazon stored them: one CustomUtterance trigger with an `utterances`
+ * array, or several CustomUtterance triggers. Empty for non-voice routines.
+ */
+export function routinePhrases(routine: any): string[] {
+  const parts: (string | string[])[] = [];
+  for (const t of routine?.triggers ?? []) {
+    if (t?.type !== "CustomUtterance") continue;
+    const p = triggerPayload(t);
+    if (typeof p.utterance === "string") parts.push(p.utterance);
+    if (Array.isArray(p.utterances)) parts.push(p.utterances);
+  }
+  return normalizeUtterances(...parts);
+}
 export interface ScheduleTrigger {
   kind: "schedule";
   time: string;          // "HH:MM"
@@ -140,7 +182,12 @@ export type TriggerSpec = UtteranceTrigger | ScheduleTrigger;
 /** Builds a trigger object with its double-encoded `payload` string. */
 export function buildTrigger(spec: TriggerSpec, ctx: AccountContext): any {
   if (spec.kind === "utterance") {
-    const utterances = spec.utterances?.length ? spec.utterances : [spec.utterance];
+    // One trigger carrying every phrase in `utterances`, primary phrase first in
+    // both fields — the shape Amazon's documented Automation API uses for a
+    // CustomUtterance trigger ("utterances: list of triggering utterances, in
+    // order of preference").
+    const utterances = normalizeUtterances(spec.utterance, spec.utterances);
+    if (!utterances.length) throw new Error("A voice trigger needs at least one non-empty phrase.");
     const payload = {
       "@type": UTTER_PAYLOAD,
       locale: ctx.locale,
@@ -220,22 +267,8 @@ export async function writeRoutine(
   const ctx = opts.ctx ?? (await accountContext(alexa));
   if (!ctx.customerId) throw new Error("Could not resolve customerId from the account.");
 
-  const nodes: any[] = [];
-  for (const a of opts.actions) {
-    const op: Record<string, unknown> = { ...a.operationPayload };
-    // Convenience defaults for common fields.
-    if (op.customerId == null) op.customerId = ctx.customerId;
-    if (op.locale == null) op.locale = ctx.locale;
-    if (a.type === "Alexa.TextCommand") {
-      if (op.deviceSerialNumber == null && ctx.echoSerial) op.deviceSerialNumber = ctx.echoSerial;
-      if (op.deviceType == null && ctx.echoDeviceType) op.deviceType = ctx.echoDeviceType;
-    }
-    const normalized = await validateOperation(alexa, a.type, op);
-    nodes.push(actionNode(a.type, normalized));
-  }
-
   const trigger = buildTrigger(opts.trigger, ctx);
-  const sequence = buildSequence(nodes);
+  const sequence = buildSequence(await buildActionNodes(alexa, opts.actions, ctx));
   const body = buildBody({ name: opts.name, status: opts.status ?? "ENABLED", trigger, sequence, behaviorId: opts.behaviorId });
 
   const path = opts.behaviorId
@@ -250,11 +283,85 @@ export async function writeRoutine(
   const res: any = method === "PUT"
     ? await withBackoff(() => raw(alexa, method, path, JSON.stringify(body)))
     : await raw(alexa, method, path, JSON.stringify(body));
-  // Amazon rejects invalid writes with HTTP 200 + {"message":"Input failed to validate."};
-  // surface that as an error instead of a silent success.
+  assertWriteAccepted(res);
+  return res;
+}
+
+/** Fill account defaults into each action, validate it, and wrap it as a node. */
+async function buildActionNodes(alexa: AlexaRemote, actions: ActionSpec[], ctx: AccountContext): Promise<any[]> {
+  const nodes: any[] = [];
+  for (const a of actions) {
+    const op: Record<string, unknown> = { ...a.operationPayload };
+    // Convenience defaults for common fields.
+    if (op.customerId == null) op.customerId = ctx.customerId;
+    if (op.locale == null) op.locale = ctx.locale;
+    if (a.type === "Alexa.TextCommand") {
+      if (op.deviceSerialNumber == null && ctx.echoSerial) op.deviceSerialNumber = ctx.echoSerial;
+      if (op.deviceType == null && ctx.echoDeviceType) op.deviceType = ctx.echoDeviceType;
+    }
+    const normalized = await validateOperation(alexa, a.type, op);
+    nodes.push(actionNode(a.type, normalized));
+  }
+  return nodes;
+}
+
+/**
+ * Amazon rejects invalid writes with HTTP 200 + {"message":"Input failed to
+ * validate."} (or "Object not found."); surface that as an error instead of a
+ * silent success.
+ */
+function assertWriteAccepted(res: any): void {
   if (res && typeof res === "object" && !res.automationId && typeof res.message === "string") {
     throw new Error(`Alexa rejected the routine write: ${res.message}`);
   }
+}
+
+/**
+ * Update an existing routine, changing only what is given and keeping the rest
+ * from its current state:
+ *  - trigger omitted  -> every existing trigger is re-sent as Amazon stored it,
+ *                        so all of a routine's phrases survive (in whichever form
+ *                        Amazon keeps them);
+ *  - actions omitted  -> the existing action tree is re-validated and re-sent;
+ *  - name / status omitted -> unchanged (an update never re-enables a routine
+ *                        you disabled unless you ask).
+ * A given trigger REPLACES all existing triggers. dryRun returns the body unsent.
+ */
+export async function updateRoutine(
+  alexa: AlexaRemote,
+  automationId: string,
+  opts: {
+    name?: string;
+    trigger?: TriggerSpec;
+    actions?: ActionSpec[];
+    status?: "ENABLED" | "DISABLED";
+    dryRun?: boolean;
+  },
+): Promise<any> {
+  const r = await findRoutine(alexa, automationId);
+  const ctx = await accountContext(alexa);
+  if (!ctx.customerId) throw new Error("Could not resolve customerId from the account.");
+
+  const triggerJsons = opts.trigger
+    ? [JSON.stringify(buildTrigger(opts.trigger, ctx))]
+    : encodeExistingTriggers(r);
+  const sequence = opts.actions?.length
+    ? buildSequence(await buildActionNodes(alexa, opts.actions, ctx))
+    : await rebuildSequence(alexa, r);
+
+  const body = {
+    behaviorId: r.automationId,
+    name: opts.name ?? r.name,
+    status: opts.status ?? r.status,
+    triggerJson: triggerJsons[0],
+    triggerJsonList: triggerJsons,
+    sequenceJson: JSON.stringify(sequence),
+  };
+  const path = `/api/behaviors/automations/${encodeURIComponent(automationId)}`;
+  if (opts.dryRun) return { dryRun: true, method: "PUT", path, body };
+
+  const res: any = await withBackoff(() => raw(alexa, "PUT", path, JSON.stringify(body)));
+  assertWriteAccepted(res);
   return res;
 }
 
@@ -275,8 +382,9 @@ export async function setRoutineEnabled(
   if (dryRun) return { dryRun: true, current: r.status, wouldSet: enabled ? "ENABLED" : "DISABLED" };
 
   const body = await rebuildWriteBody(alexa, r, { status: enabled ? "ENABLED" : "DISABLED" });
-  await withBackoff(() =>
+  const res: any = await withBackoff(() =>
     raw(alexa, "PUT", `/api/behaviors/automations/${encodeURIComponent(automationId)}`, JSON.stringify(body)));
+  assertWriteAccepted(res);
 
   // Verify.
   const status = (await findRoutine(alexa, automationId)).status;
@@ -302,9 +410,7 @@ export async function renameRoutine(
 
   const res: any = await withBackoff(() =>
     raw(alexa, "PUT", `/api/behaviors/automations/${encodeURIComponent(automationId)}`, JSON.stringify(body)));
-  if (res && typeof res === "object" && !res.automationId && typeof res.message === "string") {
-    throw new Error(`Alexa rejected the routine write: ${res.message}`);
-  }
+  assertWriteAccepted(res);
 
   // Verify.
   const after = (await findRoutine(alexa, automationId)).name;
@@ -320,26 +426,24 @@ async function findRoutine(alexa: AlexaRemote, automationId: string): Promise<an
 }
 
 /**
- * Rebuild a routine's full write body from its current (read) state: re-encode
- * the triggers and re-validate each action's operationPayload, then apply the
- * overrides (name and/or status).
+ * Re-encode a read routine's triggers into write form (double-encoded payload),
+ * keeping every trigger and every field of its payload — so all phrase
+ * variants survive however Amazon stores them.
  */
-async function rebuildWriteBody(
-  alexa: AlexaRemote,
-  r: any,
-  overrides: { name?: string; status?: "ENABLED" | "DISABLED" },
-): Promise<Record<string, unknown>> {
-  // Re-encode triggers (write form: double-encoded payload).
+function encodeExistingTriggers(r: any): string[] {
   const triggers = (r.triggers ?? []).map((t: any) => ({
     "@type": T_JAVA,
     id: null,
     skillId: t.skillId ?? null,
     type: t.type,
-    payload: JSON.stringify(t.payload),
+    payload: typeof t.payload === "string" ? t.payload : JSON.stringify(t.payload),
   }));
   if (!triggers.length) throw new Error("Routine has no triggers to re-encode.");
+  return triggers.map((t: any) => JSON.stringify(t));
+}
 
-  // Rebuild the sequence node tree, re-validating each action's operationPayload.
+/** Rebuild the sequence node tree, re-validating each action's operationPayload. */
+async function rebuildSequence(alexa: AlexaRemote, r: any): Promise<any> {
   const rebuildNode = async (n: any): Promise<any> => {
     if (!n || typeof n !== "object") return n;
     if (String(n["@type"] || "").endsWith("OpaquePayloadOperationNode")) {
@@ -351,10 +455,21 @@ async function rebuildWriteBody(
     }
     return n;
   };
-  const startNode = await rebuildNode(r.sequence?.startNode);
-  const sequence = { "@type": SEQUENCE, startNode };
+  return { "@type": SEQUENCE, startNode: await rebuildNode(r.sequence?.startNode) };
+}
 
-  const triggerJsons = triggers.map((t: any) => JSON.stringify(t));
+/**
+ * Rebuild a routine's full write body from its current (read) state: re-encode
+ * the triggers and re-validate each action's operationPayload, then apply the
+ * overrides (name and/or status).
+ */
+async function rebuildWriteBody(
+  alexa: AlexaRemote,
+  r: any,
+  overrides: { name?: string; status?: "ENABLED" | "DISABLED" },
+): Promise<Record<string, unknown>> {
+  const triggerJsons = encodeExistingTriggers(r);
+  const sequence = await rebuildSequence(alexa, r);
   return {
     behaviorId: r.automationId,
     name: overrides.name ?? r.name,

@@ -25,7 +25,8 @@ export function loadAuth(path: string = AUTH_PATH): CookieData | undefined {
     if (!raw) return undefined;
     return JSON.parse(raw) as CookieData;
   } catch (err) {
-    console.error(`[store] Could not read ${path}: ${(err as Error).message}`);
+    // Name only: a JSON.parse message quotes part of the file (the token).
+    console.error(`[store] Could not read ${path} (${(err as Error).name}); log in again with \`npm run auth\`.`);
     return undefined;
   }
 }

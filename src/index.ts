@@ -1,18 +1,35 @@
 #!/usr/bin/env node
 /**
- * alexa-mcp — MCP server (stdio).
+ * alexa-mcp — MCP server (stdio by default, or stateless HTTP; see run.ts).
  *
  * Read-only by default. Destructive tools (trigger/delete) are only registered
  * when ALEXA_MCP_ALLOW_WRITE=1. The server NEVER starts a proxy login; if the
  * token is missing, the tools return a clear hint to run `npm run auth`.
+ *
+ * `createServer()` returns a fresh McpServer with every tool registered. stdio
+ * uses one for the life of the process; the stateless HTTP transport builds
+ * one per request (the SDK refuses to reuse a stateless transport, and a
+ * server can only be connected to one transport at a time). The Alexa client
+ * below is a module-level singleton, so every one of those servers shares ONE
+ * long-lived alexa-remote2 session and its token refresh timer.
  */
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
-import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
+import { realpathSync } from "node:fs";
+import { fileURLToPath } from "node:url";
 import { z } from "zod";
 import type AlexaRemote from "alexa-remote2";
 import { initAlexa } from "./alexa.js";
-import { writeRoutine, setRoutineEnabled, renameRoutine, type TriggerSpec } from "./routines.js";
+import {
+  writeRoutine,
+  updateRoutine,
+  setRoutineEnabled,
+  renameRoutine,
+  routinePhrases,
+  normalizeUtterances,
+  type TriggerSpec,
+} from "./routines.js";
 import { flattenAppliances, collectRoutineTargets } from "./util.js";
+import { run } from "./run.js";
 
 const ALLOW_WRITE = process.env.ALEXA_MCP_ALLOW_WRITE === "1";
 
@@ -56,7 +73,29 @@ function fail(msg: string) {
   return { isError: true, content: [{ type: "text" as const, text: msg }] };
 }
 
-const server = new McpServer({ name: "alexa-mcp", version: "0.1.0" });
+export const SERVER_INFO = { name: "alexa-mcp", version: "0.8.0" } as const;
+
+// Tool registrations below run once, at import, against this recorder rather
+// than a live McpServer; createServer() replays them onto each new instance.
+// This keeps every `server.registerTool(...)` call exactly as upstream writes
+// it (so upstream changes still merge cleanly) while letting the HTTP
+// transport build a fresh server per request. Typed as McpServer's own
+// registerTool so handler arguments are still inferred from each inputSchema.
+const registrations: unknown[][] = [];
+const server: Pick<McpServer, "registerTool"> = {
+  registerTool: ((...args: unknown[]) => {
+    registrations.push(args);
+  }) as unknown as McpServer["registerTool"],
+};
+
+/** A new McpServer with every tool registered (write tools only if enabled). */
+export function createServer(): McpServer {
+  const s = new McpServer(SERVER_INFO);
+  for (const args of registrations) (s.registerTool as (...a: unknown[]) => unknown)(...args);
+  return s;
+}
+
+export { ALLOW_WRITE };
 
 // -- Read tools -------------------------------------------------------------
 server.registerTool(
@@ -89,8 +128,9 @@ server.registerTool(
   {
     title: "List Alexa routines",
     description:
-      "All routines: automationId, name, status, trigger types. Use this to identify a " +
-      "routine (e.g. a scheduled one that fires an unexpected scene).",
+      "All routines: automationId, name, status, phrases (every voice phrase that triggers it, " +
+      "however Amazon stores them) and raw triggers. Use this to identify a routine (e.g. a " +
+      "scheduled one that fires an unexpected scene) or to find which routine owns a phrase.",
     inputSchema: { limit: z.number().int().positive().max(5000).optional() },
   },
   async ({ limit }) => {
@@ -101,6 +141,7 @@ server.registerTool(
         automationId: r.automationId,
         name: r.name,
         status: r.status,
+        phrases: routinePhrases(r),
         triggers: (r.triggers ?? []).map((t: any) => ({
           type: t?.type,
           payload: t?.payload,
@@ -592,25 +633,30 @@ if (ALLOW_WRITE) {
     },
   );
 
-  const routineWriteShape = {
-    name: z.string(),
+  const triggerShape = {
     triggerUtterance: z.string().optional(),
     triggerUtterances: z.array(z.string().min(1)).min(1).optional(),
     triggerTime: z.string().optional(),
     triggerDays: z.array(z.string()).optional(),
     triggerTimeZone: z.string().optional(),
-    actions: z
-      .array(z.object({ type: z.string(), operationPayload: z.record(z.any()) }))
-      .min(1),
+  } as const;
+  const actionsShape = z
+    .array(z.object({ type: z.string(), operationPayload: z.record(z.any()) }))
+    .min(1);
+  const routineWriteShape = {
+    name: z.string(),
+    ...triggerShape,
+    actions: actionsShape,
     status: z.enum(["ENABLED", "DISABLED"]).optional(),
     dryRun: z.boolean().optional(),
     confirm: z.literal(true),
   } as const;
 
+  // triggerUtterance (back-compat) and triggerUtterances are merged into one
+  // voice trigger: triggerUtterance first, duplicates dropped.
   const buildTriggerSpec = (a: any): TriggerSpec | null => {
-    if (a.triggerUtterances?.length)
-      return { kind: "utterance", utterance: a.triggerUtterances[0], utterances: a.triggerUtterances };
-    if (a.triggerUtterance) return { kind: "utterance", utterance: a.triggerUtterance };
+    const phrases = normalizeUtterances(a.triggerUtterance, a.triggerUtterances);
+    if (phrases.length) return { kind: "utterance", utterance: phrases[0], utterances: phrases };
     if (a.triggerTime)
       return { kind: "schedule", time: a.triggerTime, days: a.triggerDays, timeZoneId: a.triggerTimeZone };
     return null;
@@ -622,19 +668,22 @@ if (ALLOW_WRITE) {
       title: "Create a routine",
       description:
         "Creates a routine (POST /api/behaviors/automations, verified). Give a trigger — either " +
-        "triggerUtterance (voice phrase) or triggerUtterances (several phrase variants) or " +
-        "triggerTime 'HH:MM' (+ optional triggerDays like " +
-        "['MO','TU'] and triggerTimeZone) — and one or more actions {type, operationPayload}. " +
-        "Each action's operationPayload is server-normalized via /operation/validate. For " +
-        "Alexa.TextCommand pass operationPayload {text} (deviceType/deviceSerialNumber/locale/" +
-        "customerId are auto-filled). Requires confirm:true.",
+        "voice phrases (triggerUtterances: ['movie time', 'start movie night'], all firing the " +
+        "same routine; triggerUtterance still works for a single phrase) or triggerTime 'HH:MM' " +
+        "(+ optional triggerDays like ['MO','TU'] and triggerTimeZone) — and one or more actions " +
+        "{type, operationPayload}. Each action's operationPayload is server-normalized via " +
+        "/operation/validate. For Alexa.TextCommand pass operationPayload {text}, e.g. " +
+        "{text: 'turn on Movie Time'} to run a Home Assistant script exposed as a scene " +
+        "(deviceType/deviceSerialNumber/locale/customerId are auto-filled). Check " +
+        "alexa_list_routines first: a phrase already used by another routine conflicts. " +
+        "dryRun returns the body without sending it. Requires confirm:true.",
       inputSchema: routineWriteShape,
     },
     async (a) => {
       try {
         const alexa = await getAlexa();
         const trigger = buildTriggerSpec(a);
-        if (!trigger) return fail("Provide triggerUtterance or triggerTime.");
+        if (!trigger) return fail("Provide triggerUtterances (or triggerUtterance) or triggerTime.");
         const res: any = await writeRoutine(alexa, {
           name: a.name,
           trigger,
@@ -654,25 +703,34 @@ if (ALLOW_WRITE) {
     {
       title: "Update a routine",
       description:
-        "Updates a routine (PUT /api/behaviors/automations/{id}, verified). Send the full desired " +
-        "state: automationId + name + trigger (triggerUtterance, triggerUtterances or triggerTime) + actions. Same " +
-        "action shape as alexa_create_routine. Requires confirm:true.",
-      inputSchema: { automationId: z.string(), ...routineWriteShape },
+        "Updates a routine (PUT /api/behaviors/automations/{id}). Pass automationId plus only what " +
+        "should change; everything omitted is kept from the routine's current state. Omit the " +
+        "trigger to keep ALL existing phrases exactly as stored; a trigger you pass " +
+        "(triggerUtterances, triggerUtterance or triggerTime) REPLACES every existing trigger, so " +
+        "to add a phrase send the full list (read it from alexa_list_routines). Omitted actions, " +
+        "name and status are kept too. Same action shape as alexa_create_routine. dryRun returns " +
+        "the body without sending it. Requires confirm:true.",
+      inputSchema: {
+        automationId: z.string(),
+        name: z.string().optional(),
+        ...triggerShape,
+        actions: actionsShape.optional(),
+        status: z.enum(["ENABLED", "DISABLED"]).optional(),
+        dryRun: z.boolean().optional(),
+        confirm: z.literal(true),
+      },
     },
     async (a) => {
       try {
         const alexa = await getAlexa();
-        const trigger = buildTriggerSpec(a);
-        if (!trigger) return fail("Provide triggerUtterance or triggerTime.");
-        const res: any = await writeRoutine(alexa, {
+        const res: any = await updateRoutine(alexa, a.automationId, {
           name: a.name,
-          trigger,
+          trigger: buildTriggerSpec(a) ?? undefined,
           actions: a.actions as any,
           status: a.status,
-          behaviorId: a.automationId,
           dryRun: a.dryRun,
         });
-        return ok(a.dryRun ? res : { updated: a.automationId, name: a.name, response: res });
+        return ok(a.dryRun ? res : { updated: a.automationId, response: res });
       } catch (e: any) {
         return fail(hint(e));
       }
@@ -1087,14 +1145,21 @@ if (ALLOW_WRITE) {
 function hint(e: any): string {
   const msg = e?.message ?? String(e);
   if (/\.auth\/alexa\.json|No Alexa auth|re-login needed/.test(msg)) {
-    return `${msg}\n-> Log in once: run \`npm run auth\` in the alexa-mcp directory.`;
+    return (
+      `${msg}\n-> Log in once: run \`npm run auth\` in the alexa-mcp directory ` +
+      `(Docker: \`docker compose run --rm --service-ports alexa-mcp-auth\`).`
+    );
   }
   return msg;
 }
 
-const transport = new StdioServerTransport();
-await server.connect(transport);
-console.error(
-  `[alexa-mcp] ready (write=${ALLOW_WRITE ? "ON" : "off"}). ` +
-    `${ALLOW_WRITE ? "" : "Set ALEXA_MCP_ALLOW_WRITE=1 for trigger/delete tools."}`,
-);
+// Start only when run as a program (node dist/index.js, the `alexa-mcp` bin);
+// importing this module (tests) just gets createServer().
+const isEntrypoint = (() => {
+  try {
+    return realpathSync(process.argv[1] ?? "") === realpathSync(fileURLToPath(import.meta.url));
+  } catch {
+    return false;
+  }
+})();
+if (isEntrypoint) await run(createServer, ALLOW_WRITE);
