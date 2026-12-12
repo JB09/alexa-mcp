@@ -25,7 +25,7 @@ export interface SmarthomeEntity {
   name: string | undefined;
   /**
    * Amazon's category, unchanged: SCENE, GROUP (a room or group you made),
-   * APPLIANCE (one device), or a VIRTUAL… value for Amazon's automatic
+   * APPLIANCE (one device), or VIRTUALGROUP for Amazon's automatic
    * per-kind groups such as "Lights". GROUP and APPLIANCE are the values
    * alexa_query_device takes as entityType.
    */

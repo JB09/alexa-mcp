@@ -179,8 +179,8 @@ server.registerTool(
     title: "List scenes / smart-home entities",
     description:
       "Smart-home entities usable as routine actions, each with name, type and id. type is " +
-      "Amazon's category: SCENE, GROUP (a room or group), APPLIANCE (one device), or a " +
-      "VIRTUAL… value for Amazon's automatic groups such as \"Lights\". One name can belong " +
+      "Amazon's category: SCENE, GROUP (a room or group), APPLIANCE (one device), or " +
+      "VIRTUALGROUP for Amazon's automatic groups such as \"Lights\". One name can belong " +
       "to several entities (a group and a device both called \"Kitchen\"), so check type " +
       "before using a name. Pass type: \"SCENE\" to list only scenes. filter matches " +
       "anywhere in the raw record.",
@@ -832,7 +832,7 @@ if (ALLOW_WRITE) {
     "alexa_text_command",
     {
       title: "Send a text command to Alexa",
-      description: "Runs a typed command as if spoken to the device (e.g. 'wie spät ist es').",
+      description: "Runs a typed command as if spoken to the device (e.g. 'what time is it').",
       inputSchema: z.object({ device: z.string(), text: z.string(), confirm: z.literal(true) }),
     },
     async ({ device, text }) => {
