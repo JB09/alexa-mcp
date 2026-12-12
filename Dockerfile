@@ -26,6 +26,8 @@ WORKDIR /app
 COPY --from=build /app/package.json ./
 COPY --from=build /app/node_modules ./node_modules
 COPY --from=build /app/dist ./dist
+# The routines guide that alexa_get_guide serves (resolved as ../docs from dist/).
+COPY docs ./docs
 
 # Run as a non-root user. /data is created owned by it so a new named volume
 # inherits that ownership and the token file can be written and refreshed.

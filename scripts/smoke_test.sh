@@ -45,7 +45,7 @@ CONTAINER="${CONTAINER:-alexa-mcp-smoke}"
 URL="http://127.0.0.1:${PORT}/mcp"
 PROTOCOL_VERSION="2025-06-18"
 MODERN_VERSION="2026-07-28"
-READ_TOOLS="alexa_list_routines alexa_get_routine alexa_list_scenes alexa_list_devices"
+READ_TOOLS="alexa_list_routines alexa_get_routine alexa_list_scenes alexa_list_devices alexa_get_guide"
 WRITE_TOOLS="alexa_create_routine alexa_update_routine alexa_rename_routine alexa_delete_routine"
 
 WORK="$(mktemp -d)"
@@ -140,6 +140,9 @@ code="$(mcp_post "$ROUTE_HOST" "$INIT")"
 ! has_session_header || fail "initialize returned an mcp-session-id — the transport is not stateless"
 sse_data | jq -e '.result.serverInfo.name == "alexa-mcp"' >/dev/null || fail "unexpected initialize result: $(cat "$WORK/b")"
 ok "initialize 200, no session issued"
+sse_data | jq -e '.result.instructions | contains("alexa_get_guide")' >/dev/null \
+  || fail "initialize sent no instructions pointing to alexa_get_guide: $(cat "$WORK/b")"
+ok "initialize sends the server instructions"
 
 code="$(mcp_post "$ROUTE_HOST" "$LIST")"
 [ "$code" = "200" ] || fail "tools/list with no session header returned $code (want 200)"
@@ -161,6 +164,14 @@ code="$(mcp_post "$ROUTE_HOST" '{"jsonrpc":"2.0","id":3,"method":"tools/call","p
 sse_data | jq -e '.result.isError == true and (.result.content[0].text | contains("/data/alexa.json"))' >/dev/null \
   || fail "tools/call without a token did not report the /data/alexa.json path: $(cat "$WORK/b")"
 ok "tools/call reaches the tool; token path is /data/alexa.json"
+
+# The guide is a file copied into the image (docs/), not compiled code, so only
+# the built image can show it is there.
+code="$(mcp_post "$ROUTE_HOST" '{"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"alexa_get_guide","arguments":{}}}')"
+[ "$code" = "200" ] || fail "tools/call alexa_get_guide returned $code (want 200)"
+sse_data | jq -e '(.result.isError | not) and (.result.content[0].text | startswith("# Alexa routines for Home Assistant"))' >/dev/null \
+  || fail "alexa_get_guide did not return the guide (docs/ missing from the image?): $(head -c 300 "$WORK/b")"
+ok "alexa_get_guide serves the guide from the image"
 
 code="$(curl -sS -o /dev/null -w '%{http_code}' -H "Host: ${ROUTE_HOST}" "$URL")"
 [ "$code" = "405" ] || fail "GET /mcp returned $code (want 405 in stateless mode)"

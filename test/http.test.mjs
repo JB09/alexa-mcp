@@ -96,7 +96,7 @@ test("tools/list answers on a fresh connection with no session header and no ini
   });
   assert.equal(res.status, 200);
   const names = rpc(res).result.tools.map((t) => t.name);
-  for (const t of ["alexa_list_routines", "alexa_get_routine", "alexa_list_scenes"]) assert.ok(names.includes(t), t);
+  for (const t of ["alexa_list_routines", "alexa_get_routine", "alexa_list_scenes", "alexa_get_guide"]) assert.ok(names.includes(t), t);
   // Read-only by default: no write tools without ALEXA_MCP_ALLOW_WRITE=1.
   assert.ok(!names.includes("alexa_create_routine"));
 });
