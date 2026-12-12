@@ -1,7 +1,8 @@
 {
   "name": "alexa-mcp",
   "version": "0.9.0",
-  "description": "MCP server to audit and manage Amazon Alexa: create, update and clean up routines (multi-phrase voice triggers), smart-home devices, scenes and activity history. stdio or stateless Streamable HTTP behind Pomerium. Built on alexa-remote2.",
+  "private": true,
+  "description": "MCP server to audit and manage Amazon Alexa: create, update and clean up routines (multi-phrase voice triggers), smart-home devices, scenes and activity history. Runs as a Docker container: stateless Streamable HTTP behind Pomerium. Built on alexa-remote2.",
   "type": "module",
   "license": "MIT",
   "author": "Sascha Nordquist (https://github.com/snordquist)",
@@ -29,23 +30,9 @@
   "engines": {
     "node": ">=20"
   },
-  "bin": {
-    "alexa-mcp": "dist/index.js"
-  },
-  "files": [
-    "dist",
-    "README.md",
-    "ARCHITECTURE.md",
-    "LICENSE"
-  ],
   "scripts": {
     "build": "tsc",
-    "doctor": "npm run build && node dist/doctor.js",
-    "auth": "npm run build && node dist/auth-cli.js",
-    "smoke": "npm run build && node dist/smoke.js",
-    "start": "node dist/index.js",
     "dev": "tsc --watch",
-    "prepublishOnly": "npm run build",
     "test": "npm run build && node --test"
   },
   "dependencies": {

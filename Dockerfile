@@ -13,11 +13,11 @@ RUN npm run build && npm prune --omit=dev
 # --- runtime ------------------------------------------------------------------
 FROM node:22-slim
 
-# HTTP transport on all interfaces INSIDE the container. The deploy compose
+# MCP over HTTP on all interfaces INSIDE the container. The deploy compose
 # publishes no host port for it; only the authorization proxy reaches it.
-# The token lives on the /data volume, never in the image.
+# The token lives on the /data volume, never in the image. The Amazon region
+# defaults to a US account (amazon.com, en-US) in the code itself.
 ENV NODE_ENV=production \
-    ALEXA_MCP_TRANSPORT=http \
     BIND=0.0.0.0 \
     PORT=8080 \
     ALEXA_MCP_AUTH_PATH=/data/alexa.json

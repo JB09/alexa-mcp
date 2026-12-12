@@ -15,6 +15,24 @@ test("proxy login page language comes from ALEXA_MCP_PROXY_LANGUAGE, default en_
   }
 });
 
+test("the login defaults to a US account (amazon.com, en-US), also for empty values", () => {
+  const keys = ["ALEXA_MCP_AMAZON_PAGE", "ALEXA_MCP_ACCEPT_LANGUAGE", "ALEXA_MCP_PROXY_LANGUAGE"];
+  const saved = keys.map((k) => process.env[k]);
+  try {
+    for (const value of [undefined, ""]) {
+      keys.forEach((k) => (value === undefined ? delete process.env[k] : (process.env[k] = value)));
+      const cfg = defaultConfig();
+      assert.equal(cfg.amazonPage, "amazon.com");
+      assert.equal(cfg.acceptLanguage, "en-US");
+      assert.equal(cfg.proxyLanguage, "en_US");
+    }
+    process.env.ALEXA_MCP_AMAZON_PAGE = "amazon.co.uk";
+    assert.equal(defaultConfig().amazonPage, "amazon.co.uk");
+  } finally {
+    keys.forEach((k, i) => (saved[i] === undefined ? delete process.env[k] : (process.env[k] = saved[i])));
+  }
+});
+
 test("the login registers as alexa-mcp unless ALEXA_MCP_DEVICE_NAME says otherwise", () => {
   const saved = process.env.ALEXA_MCP_DEVICE_NAME;
   try {

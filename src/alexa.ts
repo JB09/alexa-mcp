@@ -6,7 +6,7 @@ import { redactingLogger } from "./util.js";
  * Central alexa-remote2 initialization.
  *
  * Two ways, one code path:
- *  - First login: no `.auth/alexa.json` present -> proxy mode. The library
+ *  - First login: no token file present -> proxy mode. The library
  *    starts a local HTTP proxy that serves Amazon's REAL login page (incl. 2FA)
  *    and then captures the cookie + refreshToken.
  *  - Subsequent starts: `formerRegistrationData` from the file -> no login
@@ -17,8 +17,8 @@ import { redactingLogger } from "./util.js";
  */
 
 export interface AlexaConfig {
-  amazonPage: string;        // e.g. "amazon.de"
-  acceptLanguage: string;    // e.g. "de-DE" (Accept-Language header)
+  amazonPage: string;        // e.g. "amazon.com"
+  acceptLanguage: string;    // e.g. "en-US" (Accept-Language header)
   proxyLanguage: string;     // e.g. "en_US" (language= param on the proxy login page)
   proxyOwnIp: string;        // IP/host the browser reaches the proxy at
   proxyPort: number;
@@ -35,9 +35,10 @@ export interface AlexaConfig {
 
 export function defaultConfig(): AlexaConfig {
   return {
-    amazonPage: process.env.ALEXA_MCP_AMAZON_PAGE ?? "amazon.de",
-    acceptLanguage: process.env.ALEXA_MCP_ACCEPT_LANGUAGE ?? "de-DE",
-    proxyLanguage: process.env.ALEXA_MCP_PROXY_LANGUAGE ?? "en_US",
+    // US account defaults. `||`, not `??`: compose passes an unset variable as "".
+    amazonPage: process.env.ALEXA_MCP_AMAZON_PAGE || "amazon.com",
+    acceptLanguage: process.env.ALEXA_MCP_ACCEPT_LANGUAGE || "en-US",
+    proxyLanguage: process.env.ALEXA_MCP_PROXY_LANGUAGE || "en_US",
     proxyOwnIp: process.env.ALEXA_MCP_PROXY_IP ?? "127.0.0.1",
     proxyPort: Number(process.env.ALEXA_MCP_PROXY_PORT ?? 3456),
     proxyListenBind: process.env.ALEXA_MCP_PROXY_BIND ?? "0.0.0.0",
@@ -110,8 +111,8 @@ export interface InitResult {
  *
  * @param interactive  When false and no token exists -> reject instead of
  *                     starting a proxy (the MCP server must never pop a login
- *                     prompt; it should fail loudly and tell the user to run
- *                     `npm run auth`).
+ *                     prompt; it should fail loudly and tell the user to log
+ *                     in with the alexa-mcp-auth container).
  */
 export function initAlexa(
   cfg: AlexaConfig = defaultConfig(),
@@ -122,7 +123,7 @@ export function initAlexa(
   if (!stored && !interactive) {
     return Promise.reject(
       new Error(
-        `No Alexa auth found (${AUTH_PATH}). Run \`npm run auth\` first to log in once.`,
+        `No Alexa auth found (${AUTH_PATH}). Log in once with the alexa-mcp-auth container.`,
       ),
     );
   }
@@ -211,7 +212,7 @@ export function initAlexa(
           // or every retry would leave another one behind.
           if (!interactive) stopClient(alexa);
           if (!interactive && isProxyPrompt(err)) {
-            reject(new Error("Alexa token expired/invalid — re-login needed: `npm run auth`."));
+            reject(new Error("Alexa token expired/invalid — re-login needed (alexa-mcp-auth container)."));
           } else {
             reject(err);
           }
