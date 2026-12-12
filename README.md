@@ -66,6 +66,21 @@ npm run smoke       # lists devices, routines, scenes (read-only)
    (git-ignored) and refreshed automatically afterwards (every 4 days).
 4. A smoke test (device list) runs. Done.
 
+Amazon lists the login as a device named "&lt;your first name&gt;'s alexa-mcp" under *Manage Your
+Content and Devices* (set `ALEXA_MCP_DEVICE_NAME` before the first login to change it). The login
+keeps that name for good, also when you log in again after Amazon refuses it (a re-login registers
+the same device again). To rename it later, delete the token file and log in from scratch.
+
+**How long it lasts.** Unlike Home Assistant's Alexa Media Player, this server never stores your
+password or 2-step verification key, so it cannot redo the full login on its own. It does not need
+to for routine expiry: the login library renews the session cookies from the stored refresh
+token every 4 days, and again whenever an authentication check fails. You log in again only when
+Amazon stops accepting that refresh token: after a password change, "sign out of all devices", or
+removing the device in your Amazon account, or when Amazon changes its login API (then update the
+image first; for example, Amazon broke refresh and login in June 2026 and `alexa-cookie2` 5.0.4
+fixed it). A tool call then fails with a message that says to log in again, and in HTTP mode the login
+watch alerts you (see *Getting told to log in again*).
+
 **Logging in from another device?** `proxyOwnIp` must match the URL in your browser exactly:
 
 ```bash
@@ -88,12 +103,173 @@ claude mcp add alexa --env ALEXA_MCP_ALLOW_WRITE=1 -- node /ABSOLUTE/PATH/alexa-
 
 (Run `npm run build` first.)
 
+## Self-hosted over HTTP behind Pomerium (Docker)
+
+`ALEXA_MCP_TRANSPORT=http` serves the same tools over **stateless** Streamable HTTP at `/mcp`,
+with an unauthenticated `/healthz` liveness route. It speaks MCP **2026-07-28** (no `initialize`,
+no session, per-request metadata) and the 2025 revisions (`initialize`, then calls) on the same
+endpoint, through MCP TypeScript SDK 2.x. No session is issued or checked, so a client that sends
+a new `Mcp-Session-Id` on every request (claude.ai's connector does) works, and every request
+shares **one** long-lived Alexa session, so token refreshes never race. The image
+`ghcr.io/jb09/alexa-mcp` runs this mode by default. stdio serves both revisions too.
+
+### ⚠️ This server MUST be gated by an authorization service
+
+**It implements no authentication of its own, by design.** Anyone who can reach `/mcp` can read
+your routines (and, with writes on, change them). **Do not expose it directly or bind it to a
+public port.** It must sit behind an identity-aware proxy — **[Pomerium in MCP
+mode](https://www.pomerium.com/docs/capabilities/mcp)** — that authenticates and authorizes every
+request. Pomerium's MCP mode owns the `Authorization` header; the server never reads it.
+
+```
+edge tunnel → reverse proxy (TLS) → Pomerium (SSO + allowlist to a single identity) → alexa-mcp
+                                                                                    (internal network only)
+```
+
+`docker-compose.yml` publishes **no host port** for the server and attaches it only to the
+proxy's Docker network (`PROXY_NETWORK`, default `pomerium`). Defense in depth on top of that:
+writes are off unless `ALEXA_MCP_ALLOW_WRITE=1` and each write needs `confirm: true`;
+`REQUIRE_POMERIUM_IDENTITY=true` makes the app **verify Pomerium's identity assertion** (ES256
+signature against Pomerium's JWKS, expiry, audience) on every `/mcp` request, which blocks
+anything else on the shared network from reaching it directly; and `MCP_ALLOWED_HOSTS` adds a
+DNS-rebinding guard. These are the same variables and behaviour as the other `ghcr.io/jb09/*` MCP
+servers.
+
+### Deploy
+
+```bash
+cp .env.example .env          # US defaults; writes off
+docker compose up -d          # needs the external `pomerium` network to exist
+```
+
+**One-time login** (writes the token into the `alexa-mcp-data` volume):
+
+```bash
+ALEXA_MCP_PROXY_IP=<nuc-lan-ip> docker compose run --rm --service-ports alexa-mcp-auth
+```
+
+Open `http://<nuc-lan-ip>:3456/` in a browser on a machine **without** the Alexa app installed
+and sign in (Amazon requires app-based 2FA). Port 3456 is published on that LAN address only by
+this one-off container, so it closes again when the login finishes. The running server picks the
+token up by itself (within 30 seconds, or on the next tool call) and refreshes it in the volume
+every 4 days. Put `ALEXA_MCP_PROXY_IP=<nuc-lan-ip>` in `.env` and the command shortens to
+`docker compose run --rm --service-ports alexa-mcp-auth`.
+
+**Where you log in from.** Run the command on the NUC; over SSH is fine, it needs no screen. Open
+the page from any computer on your home network that does not have the Alexa app (a phone with
+the app tends to hand the login over to the app). Away from home you need a VPN into that network:
+the login page cannot go through Pomerium, because the login library builds its URLs as
+`http://<ALEXA_MCP_PROXY_IP>:3456/`.
+
+### Getting told to log in again
+
+In HTTP mode the server checks every hour (`ALEXA_MCP_LOGIN_CHECK_MS`) that Amazon still accepts
+the login. When it does not, the log says `LOG IN AGAIN` with the command to run, and if
+`ALEXA_MCP_ALERT_WEBHOOK` is set the server POSTs this JSON to it:
+
+```json
+{ "source": "alexa-mcp", "event": "relogin-needed", "message": "Alexa MCP needs an Amazon login. ...", "time": "..." }
+```
+
+and once more with `"event": "login-ok"` when the login works again. Network errors and Amazon
+outages do not count. The Alexa library reports a failed refresh the same way whatever the cause,
+so before alerting the server checks that Amazon answers at all and that the login is still
+refused 10 minutes later. A missing token alerts at once: the first check runs a few seconds after
+start, so a fresh install alerts until you do the one-time login. Tool calls fail with the same
+instructions in the meantime.
+
+With Home Assistant, a webhook automation turns that into a phone notification:
+
+```yaml
+- alias: Alexa MCP needs an Amazon login
+  triggers:
+    - trigger: webhook
+      webhook_id: alexa-mcp-<random string>   # treat it like a password
+      allowed_methods: [POST]
+      local_only: true
+  actions:
+    - action: notify.mobile_app_<your_phone>
+      data:
+        title: "Alexa MCP"
+        message: "{{ trigger.json.message }}"
+```
+
+Then set `ALEXA_MCP_ALERT_WEBHOOK=http://<home-assistant-lan-ip>:8123/api/webhook/alexa-mcp-<random string>`
+in `.env` and `docker compose up -d`. The server never logs that URL.
+
+**Pomerium route** (pathless upstream so `/mcp` passes through):
+
+```yaml
+routes:
+  - from: https://alexa-mcp.example.com
+    to: http://alexa-mcp:8080
+    name: alexa-mcp
+    mcp:
+      server: {}
+    pass_identity_headers: true        # needed only for REQUIRE_POMERIUM_IDENTITY=true
+    policy:
+      - allow:
+          and:
+            - email:
+                is: you@example.com
+```
+
+Then connect your MCP client to `https://alexa-mcp.example.com/mcp`.
+
+**Start read-only.** Run `alexa_get_routine` on a routine you made in the Alexa app with several
+phrases and confirm they sit in one trigger's `payload.utterances` array (that is how this server
+writes them). Only then set `ALEXA_MCP_ALLOW_WRITE=1` in `.env` and `docker compose up -d`.
+
+### Enabling app-layer verification
+
+Optional — Pomerium already gates all access. Set `pass_identity_headers: true` on the route
+(without it Pomerium forwards no assertion and every request gets 401; Pomerium must also have a
+signing key, whose public keys it serves at `/.well-known/pomerium/jwks.json`), then in `.env`:
+
+```bash
+REQUIRE_POMERIUM_IDENTITY=true
+POMERIUM_JWKS_URL=https://alexa-mcp.example.com/.well-known/pomerium/jwks.json
+POMERIUM_AUDIENCE=alexa-mcp.example.com
+```
+
+With the gate on and no `POMERIUM_JWKS_URL`, the server refuses to start. Rejections are logged
+with the reason (missing / expired / bad signature / wrong audience), never the token.
+
+### DNS-rebinding guard (`MCP_ALLOWED_HOSTS`)
+
+Off unless set (the startup log says which). **The allowlist is not your public hostname:**
+Pomerium rewrites `Host` to the upstream address, so the container receives
+`Host: alexa-mcp:8080`, and `MCP_ALLOWED_HOSTS=alexa-mcp.example.com` would `421` every call while
+`/healthz` — outside the guard — keeps the container **healthy**. Read the `authority` field on
+the `http-request` line of Pomerium's access log for a real request and allowlist that
+(`MCP_ALLOWED_HOSTS=alexa-mcp:8080`), or set `preserve_host_header: true` on the route and
+allowlist the public name. Matching is literal: a bare `alexa-mcp` does not match a Host with a
+port; use `alexa-mcp:*`. `docker compose logs alexa-mcp | grep "Invalid Host"` is the tell.
+
+### Smoke test, CI and updates
+
+```bash
+IMAGE=ghcr.io/jb09/alexa-mcp:latest scripts/smoke_test.sh
+```
+
+Starts the image and drives real MCP traffic over a non-localhost `Host`: 2025-era stateless
+`initialize` → `tools/list` → `tools/call` (with no and with fresh session ids), the 2026-07-28
+path (`server/discover` and `tools/list` with no session, the `tools/list` cache hint, `-32020`
+when a standard header disagrees with the body), the guard both ways (200 / 421), the Pomerium
+gate (refuses to start without a JWKS URL, 401 without a valid assertion), write tools only with
+`ALEXA_MCP_ALLOW_WRITE=1`, and a non-root user with an empty, writable `/data`. No Amazon account
+needed. `.github/workflows/build.yml` builds the image, runs
+this against it, and only then pushes that exact image to GHCR — on push to `main`, on PRs (build
++ test only), on manual dispatch, and weekly with `no-cache`. Dependabot watches npm, the base
+image and the actions. Pull rebuilds on the host with Watchtower (the compose file sets the
+opt-in label) or `docker compose pull && docker compose up -d`.
+
 ## Tools
 
 | Tool | Purpose | Writes |
 |---|---|---|
 | `alexa_list_devices` | Registered Echos / apps / Fire TVs | no |
-| `alexa_list_routines` | All routines: id, name, status, triggers | no |
+| `alexa_list_routines` | All routines: id, name, status, `phrases` (every voice phrase), raw triggers | no |
 | `alexa_get_routine` | One routine as raw JSON (incl. action sequence) | no |
 | `alexa_list_scenes` | Smart-home entities incl. scenes | no |
 | `alexa_get_activity` | Activity history (customer-history-records) | no |
@@ -107,8 +283,9 @@ claude mcp add alexa --env ALEXA_MCP_ALLOW_WRITE=1 -- node /ABSOLUTE/PATH/alexa-
 | `alexa_get_list_items` | Items of a list by id | no |
 | `alexa_get_player_info` | Now-playing / media player state of a device | no |
 | `alexa_list_notifications` | Reminders / alarms / timers (id, time, label, status) | no |
-| `alexa_create_routine` | Create a routine (voice- or time-triggered) with one or more actions | **yes** |
-| `alexa_update_routine` | Update a routine in place (full re-spec) | **yes** |
+| `alexa_create_routine` | Create a routine (one or more voice phrases, or a time) with one or more actions | **yes** |
+| `alexa_update_routine` | Update a routine in place; only what you pass changes (omit the trigger to keep every phrase) | **yes** |
+| `alexa_rename_routine` | Rename a routine, keeping triggers, phrases, actions and status | **yes** |
 | `alexa_set_routine_enabled` | Enable/disable a routine by id (rebuilds + PUTs with flipped status) | **yes** |
 | `alexa_trigger_routine` | Execute a routine now | **yes** |
 | `alexa_delete_routine` | Delete a routine + verify | **yes** |
@@ -134,38 +311,82 @@ Most write tools also accept `dryRun: true` to preview the request/plan without 
 Routine **create/update** were reverse-engineered from the Alexa app and verified end-to-end; see
 [ARCHITECTURE.md](./ARCHITECTURE.md) for the exact write-API (the trigger `payload` is
 double-encoded and the action `operationPayload` must be `/operation/validate`-normalized — the
-tools handle both). Example create:
+tools handle both). Example create: several phrases that all run a Home Assistant script, which
+Alexa sees as a scene:
 
 ```json
-{ "name": "Gute Nacht Ansage", "triggerUtterance": "gute nacht",
-  "actions": [ { "type": "Alexa.TextCommand", "operationPayload": { "text": "schlaf gut" } } ],
+{ "name": "Scene - Movie Time",
+  "triggerUtterances": ["movie time", "start movie night", "showtime"],
+  "actions": [ { "type": "Alexa.TextCommand", "operationPayload": { "text": "turn on Movie Time" } } ],
   "confirm": true }
 ```
+
+`triggerUtterance` (one phrase) still works and is merged in front of `triggerUtterances`;
+phrases are trimmed and duplicates dropped. All phrases go into one voice trigger's `utterances`
+array (see [ARCHITECTURE.md](./ARCHITECTURE.md) — check this against a routine made in the app
+before enabling writes). Use `Alexa.TextCommand` with "turn on <scene name>" for HA scripts: that
+path is verified; the payload for direct `Alexa.SmartHome.Batch` actions is undocumented.
+
+`alexa_update_routine` changes only what you pass. Leave out the trigger and every existing phrase
+is re-sent exactly as Amazon stored it; pass `triggerUtterances` and it **replaces** all of them
+(so to add a phrase, read the current `phrases` from `alexa_list_routines` and send the full
+list). Leave out `actions`, `name` or `status` and they are kept — an update never re-enables a
+routine you disabled.
 
 Write tools are only registered when `ALEXA_MCP_ALLOW_WRITE=1`, and each destructive call also
 requires an explicit `confirm: true` argument.
 
 ## Configuration (environment variables)
 
+The code defaults below are upstream's (German account). **For a US account** set:
+
+```bash
+ALEXA_MCP_AMAZON_PAGE=amazon.com
+ALEXA_MCP_ACCEPT_LANGUAGE=en-US
+ALEXA_MCP_MARKETPLACE_ID=ATVPDKIKX0DER
+ALEXA_MCP_TIMEZONE=America/New_York
+ALEXA_MCP_PROXY_LANGUAGE=en_US
+```
+
+These are already the defaults in `docker-compose.yml` and `.env.example`.
+
 | Variable | Default | Purpose |
 |---|---|---|
 | `ALEXA_MCP_AMAZON_PAGE` | `amazon.de` | Login region (e.g. `amazon.com`, `amazon.co.uk`) |
-| `ALEXA_MCP_ACCEPT_LANGUAGE` | `de-DE` | Accept-Language header |
+| `ALEXA_MCP_ACCEPT_LANGUAGE` | `de-DE` | Accept-Language header and locale of created/updated routines |
+| `ALEXA_MCP_PROXY_LANGUAGE` | `en_US` | `language=` param on the proxy login page (e.g. `de_DE`) |
+| `ALEXA_MCP_MARKETPLACE_ID` | `A1PA6795UKMFR9` (DE) | Marketplace of voice triggers (e.g. `A2Q3Y263D00KWC` for amazon.com.br) |
+| `ALEXA_MCP_TIMEZONE` | `Europe/Berlin` | Default time zone of scheduled routines |
 | `ALEXA_MCP_PROXY_IP` | `127.0.0.1` | Must match the URL you open during login |
 | `ALEXA_MCP_PROXY_PORT` | `3456` | Proxy port for the login |
 | `ALEXA_MCP_PROXY_BIND` | `0.0.0.0` | Proxy bind address |
 | `ALEXA_MCP_REFRESH_MS` | `345600000` (4 d) | Token refresh interval |
+| `ALEXA_MCP_LOGIN_CHECK_MS` | `3600000` (1 h) | HTTP mode: how often to check that Amazon still accepts the login. `0` = off |
+| `ALEXA_MCP_ALERT_WEBHOOK` | – | HTTP mode: URL that gets a JSON POST when a re-login is needed and when the login works again (e.g. a Home Assistant webhook). Never logged |
+| `ALEXA_MCP_DEVICE_NAME` | `alexa-mcp` | Name of the device the login registers; Amazon shows "&lt;first name&gt;'s &lt;name&gt;". Applies to a login from scratch (no token file) |
 | `ALEXA_MCP_ALLOW_WRITE` | – | `1` enables the destructive tools |
-| `ALEXA_MCP_AUTH_PATH` | `.auth/alexa.json` | Token file location |
+| `ALEXA_MCP_AUTH_PATH` | `.auth/alexa.json` (image: `/data/alexa.json`) | Token file location |
+| `ALEXA_MCP_TRANSPORT` | `stdio` | `http` serves stateless Streamable HTTP at `/mcp` (image default) |
+| `TOOLS_LIST_TTL_MS` | `3600000` (1 h) | How long a 2026-07-28 client may cache `tools/list` (`cacheScope: public`: the list is the same for every caller). After switching `ALEXA_MCP_ALLOW_WRITE`, reconnect the client or it may show the old tool list until this runs out |
+| `PORT` / `BIND` | `8080` / `127.0.0.1` (image: `0.0.0.0`) | HTTP listen port / address |
+| `MCP_ALLOWED_HOSTS` | – (guard off) | Comma-separated `Host` allowlist for `/mcp` (421 otherwise). `name:*` = any port. Not your public hostname — see below |
+| `MCP_ALLOWED_ORIGINS` | `https://<each allowed host>` | `Origin` allowlist (403 otherwise), applied even without `MCP_ALLOWED_HOSTS`; no `Origin` header always passes |
+| `REQUIRE_POMERIUM_IDENTITY` | `false` | Verify Pomerium's identity assertion on every `/mcp` request (401 otherwise) |
+| `POMERIUM_JWKS_URL` | – | Pomerium's JWKS, e.g. `https://<host>/.well-known/pomerium/jwks.json`. Required when the gate is on |
+| `POMERIUM_AUDIENCE` | – | Expected `aud` (the route host). Verified when set — strongly recommended |
+| `POMERIUM_ISSUER` | – | Expected `iss`. Verified only when set |
+| `POMERIUM_IDENTITY_HEADER` | `x-pomerium-assertion,x-pomerium-jwt-assertion` | Header(s) carrying the assertion JWT |
 
 ## Security & privacy
 
-- The session token is stored **only** in `./.auth/alexa.json` (mode `0600`, git-ignored). It is
-  never logged or committed. Treat that file like a password.
+- The session token is stored **only** in `./.auth/alexa.json` (in Docker: `/data/alexa.json`
+  in the `alexa-mcp-data` volume; mode `0600`, git-ignored). It is never logged or committed —
+  the Alexa libraries' own debug output (which includes the token and cookies) is filtered before
+  it reaches a log. Treat that file, and backups of the volume, like a password.
 - The login proxy binds to `0.0.0.0` by default so you can log in from another device; set
   `ALEXA_MCP_PROXY_BIND=127.0.0.1` to keep it local-only.
-- To fully sign out, delete `./.auth/alexa.json` (and remove the registered "device" from
-  *Amazon → Manage Your Content and Devices*).
+- To fully sign out, delete `./.auth/alexa.json` (and remove the registered device,
+  "&lt;your first name&gt;'s alexa-mcp", from *Amazon → Manage Your Content and Devices*).
 
 ## Known limitations
 

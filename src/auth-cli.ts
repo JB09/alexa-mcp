@@ -31,13 +31,27 @@ async function main() {
 
   const alreadyAuthed = hasAuth();
 
+  // Set but empty (the compose login service without ALEXA_MCP_PROXY_IP): the
+  // login page would point at "http://:3456/" and never finish. Checked even
+  // when a token exists: a re-login starts from the old, refused token, and
+  // the library falls back to that same login page.
+  if (!displayIp) {
+    console.error(
+      "ALEXA_MCP_PROXY_IP is empty. Set it to the LAN IP of the machine running the login " +
+        "(the browser URL must be exactly http://<that IP>:" + cfg.proxyPort + "/), e.g.\n" +
+        "  ALEXA_MCP_PROXY_IP=192.168.1.10 docker compose run --rm --service-ports alexa-mcp-auth",
+    );
+    process.exit(1);
+  }
+
   console.error("");
   console.error("===============================================================");
   console.error(" alexa-mcp - login against " + cfg.amazonPage);
   console.error("===============================================================");
   if (alreadyAuthed) {
-    console.error(` A token already exists (${AUTH_PATH}).`);
-    console.error(" It will be loaded; a re-login is only needed once it expires.");
+    console.error(` A token already exists (${AUTH_PATH}); trying it first.`);
+    console.error(" If Amazon no longer accepts it, a login URL is printed below:");
+    console.error(` open it (http://${displayIp}:${cfg.proxyPort}/) and sign in again.`);
   } else {
     console.error(" No token present -> proxy login.");
     console.error("");
@@ -48,6 +62,8 @@ async function main() {
     console.error(" 2. Sign in with your Amazon account (including 2FA).");
     console.error(" 3. Your credentials go only to Amazon; the proxy only captures");
     console.error("    the session cookie + refreshToken afterwards.");
+    console.error(` 4. Amazon then lists this login as "<your first name>'s ${cfg.deviceAppName}"`);
+    console.error("    under Manage Your Content and Devices. Remove it there to sign out.");
     if (displayIp === "127.0.0.1" && lanIps.length) {
       console.error("");
       console.error(" Logging in from ANOTHER device? proxyOwnIp must match the browser");
@@ -87,7 +103,8 @@ async function main() {
   });
 
   console.error("");
-  console.error("Done. You can now start the server (npm start) or wire it up as an MCP.");
+  console.error("Done. Start the server (npm start) or wire it up as an MCP. A server that is");
+  console.error("already running switches to the new login by itself; no restart needed.");
   process.exit(0);
 }
 

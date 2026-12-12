@@ -5,6 +5,14 @@ import {
   buildSequence,
   buildBody,
   actionNode,
+  accountContext,
+  writeRoutine,
+  renameRoutine,
+  updateRoutine,
+  setRoutineEnabled,
+  normalizeUtterances,
+  routinePhrases,
+  routineLocale,
 } from "../dist/routines.js";
 
 const ctx = { customerId: "CUST1", marketplaceId: "MKT1", locale: "de-DE" };
@@ -39,7 +47,7 @@ test("schedule trigger without days is daily", () => {
   const t = buildTrigger({ kind: "schedule", time: "07:10" }, ctx);
   const p = JSON.parse(t.payload);
   assert.equal(p.schedule.triggerTime, "071000");
-  assert.equal(p.schedule.recurrence, "RRULE:FREQ=DAILY;INTERVAL=1");
+  assert.equal(p.schedule.recurrence, "RRULE:FREQ=WEEKLY;INTERVAL=1;BYDAY=SU,MO,TU,WE,TH,FR,SA");
 });
 
 test("actionNode auto-derives skillId + keeps operationPayload as an object", () => {
@@ -72,4 +80,273 @@ test("buildBody stringifies sub-fields + omits behaviorId on create", () => {
   // update includes behaviorId
   const upd = buildBody({ name: "R", status: "DISABLED", trigger, sequence: seq, behaviorId: "id1" });
   assert.equal(upd.behaviorId, "id1");
+});
+
+// Stand-in for alexa-remote2: one Echo, validate echoes the payload back as VALID,
+// the routine write answers `writeResponse`; every request is recorded in `calls`.
+const fakeAlexa = (writeResponse) => {
+  const calls = [];
+  return {
+    calls,
+    getDevices(cb) {
+      cb(null, { devices: [{ deviceFamily: "ECHO", deviceOwnerCustomerId: "CUST1", deviceType: "DT1", serialNumber: "SN1" }] });
+    },
+    httpsGet(_noCheck, path, cb, flags) {
+      calls.push({ path, flags });
+      if (path === "/api/behaviors/operation/validate") {
+        const { operationPayload } = JSON.parse(flags.data);
+        return cb(null, { result: "VALID", operationPayload });
+      }
+      cb(null, writeResponse);
+    },
+  };
+};
+
+const routineSpec = {
+  name: "R",
+  trigger: { kind: "utterance", utterance: "what time is it" },
+  actions: [{ type: "Alexa.TextCommand", operationPayload: { text: "what time is it" } }],
+};
+
+test("writeRoutine throws when Alexa rejects the write with a message", async () => {
+  for (const message of ["Input failed to validate.", "Object not found."]) {
+    await assert.rejects(writeRoutine(fakeAlexa({ message }), routineSpec), {
+      message: `Alexa rejected the routine write: ${message}`,
+    });
+  }
+  const ok = await writeRoutine(fakeAlexa({ automationId: "amzn1.alexa.automation.x" }), routineSpec);
+  assert.equal(ok.automationId, "amzn1.alexa.automation.x");
+});
+
+test("routine writes declare a UTF-8 JSON body", async () => {
+  const alexa = fakeAlexa({ automationId: "amzn1.alexa.automation.x" });
+  await writeRoutine(alexa, routineSpec);
+  assert.ok(alexa.calls.length >= 2);
+  for (const { flags } of alexa.calls) {
+    assert.equal(flags.headers["Content-Type"], "application/json; charset=utf-8");
+  }
+});
+
+test("locale and schedule timezone default to the env configuration", async () => {
+  const keys = ["ALEXA_MCP_ACCEPT_LANGUAGE", "ALEXA_MCP_TIMEZONE"];
+  const saved = keys.map((k) => process.env[k]);
+  process.env.ALEXA_MCP_ACCEPT_LANGUAGE = "en-US";
+  process.env.ALEXA_MCP_TIMEZONE = "America/New_York";
+  try {
+    const c = await accountContext(fakeAlexa({}));
+    assert.equal(c.locale, "en-US");
+    const p = JSON.parse(buildTrigger({ kind: "schedule", time: "07:00" }, c).payload);
+    assert.equal(p.schedule.timeZoneId, "America/New_York");
+  } finally {
+    keys.forEach((k, i) => (saved[i] === undefined ? delete process.env[k] : (process.env[k] = saved[i])));
+  }
+});
+
+// Read-shaped routine with two utterance variants, as getAutomationRoutines returns it.
+const storedRoutine = () => ({
+  automationId: "amzn1.alexa.automation.r1",
+  name: "Old name",
+  status: "DISABLED",
+  triggers: [{
+    type: "CustomUtterance",
+    skillId: null,
+    payload: { utterance: "lights on", utterances: ["lights on", "turn the lights on"], locale: "en-US" },
+  }],
+  sequence: {
+    "@type": "com.amazon.alexa.behaviors.model.Sequence",
+    startNode: {
+      "@type": "com.amazon.alexa.behaviors.model.OpaquePayloadOperationNode",
+      type: "Alexa.TextCommand",
+      skillId: "amzn1.ask.1p.tellalexa",
+      operationPayload: { text: "what time is it" },
+    },
+  },
+});
+
+// Stand-in that serves one stored routine and applies PUTs to it.
+const fakeAlexaWithRoutine = (routine) => {
+  const alexa = fakeAlexa({});
+  const httpsGet = alexa.httpsGet;
+  alexa.getAutomationRoutines = (_limit, cb) => cb(null, [routine]);
+  alexa.httpsGet = (noCheck, path, cb, flags) => {
+    if (flags?.method === "PUT") {
+      alexa.calls.push({ path, flags });
+      routine.name = JSON.parse(flags.data).name;
+      return cb(null, { automationId: routine.automationId });
+    }
+    return httpsGet(noCheck, path, cb, flags);
+  };
+  return alexa;
+};
+
+test("renameRoutine dryRun keeps every utterance, the actions and the status", async () => {
+  const res = await renameRoutine(fakeAlexaWithRoutine(storedRoutine()), "amzn1.alexa.automation.r1", "Light - Hall - On", true);
+  assert.equal(res.current, "Old name");
+  assert.equal(res.body.name, "Light - Hall - On");
+  assert.equal(res.body.status, "DISABLED");
+  assert.equal(res.body.behaviorId, "amzn1.alexa.automation.r1");
+  const trigger = JSON.parse(res.body.triggerJson);
+  assert.deepEqual(JSON.parse(trigger.payload).utterances, ["lights on", "turn the lights on"]);
+  assert.equal(JSON.parse(res.body.sequenceJson).startNode.operationPayload.text, "what time is it");
+});
+
+test("renameRoutine sends a trimmed name, so Amazon trimming it is not a failed rename", async () => {
+  const alexa = fakeAlexaWithRoutine(storedRoutine());
+  const res = await renameRoutine(alexa, "amzn1.alexa.automation.r1", "  Movie   night ");
+  assert.equal(res.name, "Movie night");
+  await assert.rejects(renameRoutine(alexa, "amzn1.alexa.automation.r1", "   "), { message: /empty/ });
+});
+
+test("renameRoutine PUTs the new name and verifies it", async () => {
+  const routine = storedRoutine();
+  const alexa = fakeAlexaWithRoutine(routine);
+  const res = await renameRoutine(alexa, "amzn1.alexa.automation.r1", "Light - Hall - On");
+  assert.equal(res.name, "Light - Hall - On");
+  assert.ok(alexa.calls.some((c) => c.flags?.method === "PUT" && c.path === "/api/behaviors/automations/amzn1.alexa.automation.r1"));
+  await assert.rejects(renameRoutine(alexa, "amzn1.alexa.automation.missing", "x"), { message: /No routine/ });
+});
+
+test("utterance trigger carries every phrase variant", () => {
+  const t = buildTrigger({ kind: "utterance", utterance: "lights on", utterances: ["lights on", "turn the lights on"] }, ctx);
+  const p = JSON.parse(t.payload);
+  assert.equal(p.utterance, "lights on");
+  assert.deepEqual(p.utterances, ["lights on", "turn the lights on"]);
+});
+
+test("normalizeUtterances merges, trims, collapses spaces and drops case-insensitive duplicates", () => {
+  assert.deepEqual(
+    normalizeUtterances(" movie time ", ["Movie Time", "start  movie night", "", "  "], undefined, null),
+    ["movie time", "start movie night"],
+  );
+  assert.deepEqual(normalizeUtterances(), []);
+});
+
+test("a multi-utterance trigger serializes as ONE trigger carrying every phrase", async () => {
+  const phrases = ["movie time", "start movie night", "showtime"];
+  const res = await writeRoutine(fakeAlexa({}), {
+    name: "Scene - Movie Time",
+    trigger: { kind: "utterance", utterance: phrases[0], utterances: phrases },
+    actions: [{ type: "Alexa.TextCommand", operationPayload: { text: "turn on Movie Time" } }],
+    dryRun: true,
+  });
+  assert.equal(res.method, "POST");
+  const { body } = res;
+  // triggerJson and the single triggerJsonList entry are the same string…
+  assert.equal(body.triggerJsonList.length, 1);
+  assert.equal(body.triggerJsonList[0], body.triggerJson);
+  // …a JSON trigger whose payload is itself a JSON string (double-encoded).
+  const trigger = JSON.parse(body.triggerJson);
+  assert.equal(trigger.type, "CustomUtterance");
+  assert.equal(typeof trigger.payload, "string");
+  const payload = JSON.parse(trigger.payload);
+  assert.equal(payload.utterance, "movie time");
+  assert.deepEqual(payload.utterances, phrases);
+  // The action carries the HA scene text and the auto-filled Echo fields.
+  const op = JSON.parse(body.sequenceJson).startNode.operationPayload;
+  assert.equal(op.text, "turn on Movie Time");
+  assert.equal(op.deviceSerialNumber, "SN1");
+});
+
+test("buildTrigger puts the primary phrase first and refuses an empty phrase list", () => {
+  const p = JSON.parse(buildTrigger({ kind: "utterance", utterance: "b", utterances: ["a", "b", "B"] }, ctx).payload);
+  assert.equal(p.utterance, "b");
+  assert.deepEqual(p.utterances, ["b", "a"]);
+  assert.throws(() => buildTrigger({ kind: "utterance", utterance: " ", utterances: [] }, ctx), /at least one/);
+});
+
+test("routinePhrases reads phrases from an utterances array, several triggers, or a string payload", () => {
+  assert.deepEqual(routinePhrases(storedRoutine()), ["lights on", "turn the lights on"]);
+  const multi = {
+    triggers: [
+      { type: "CustomUtterance", payload: { utterance: "movie time", utterances: ["movie time"] } },
+      { type: "CustomUtterance", payload: JSON.stringify({ utterance: "showtime" }) },
+      { type: "AbsoluteTimeSchedule", payload: { schedule: {} } },
+    ],
+  };
+  assert.deepEqual(routinePhrases(multi), ["movie time", "showtime"]);
+  assert.deepEqual(routinePhrases({ triggers: [] }), []);
+});
+
+// Stored routine with its phrases split across two triggers (the other way
+// Amazon could store them): update must re-send both untouched.
+const twoTriggerRoutine = () => ({
+  ...storedRoutine(),
+  triggers: [
+    { type: "CustomUtterance", skillId: null, payload: { utterance: "movie time", utterances: ["movie time"], locale: "en-US" } },
+    { type: "CustomUtterance", skillId: null, payload: { utterance: "showtime", utterances: ["showtime"], locale: "en-US" } },
+  ],
+});
+
+test("updateRoutine with no trigger keeps every existing trigger, phrase, name and status", async () => {
+  const alexa = fakeAlexaWithRoutine(twoTriggerRoutine());
+  const res = await updateRoutine(alexa, "amzn1.alexa.automation.r1", {
+    actions: [{ type: "Alexa.TextCommand", operationPayload: { text: "turn on Movie Time" } }],
+    dryRun: true,
+  });
+  assert.equal(res.method, "PUT");
+  assert.equal(res.path, "/api/behaviors/automations/amzn1.alexa.automation.r1");
+  const { body } = res;
+  assert.equal(body.name, "Old name");
+  assert.equal(body.status, "DISABLED"); // an update never silently re-enables
+  assert.equal(body.triggerJsonList.length, 2);
+  const phrases = body.triggerJsonList.map((t) => JSON.parse(JSON.parse(t).payload).utterances);
+  assert.deepEqual(phrases, [["movie time"], ["showtime"]]);
+  assert.equal(JSON.parse(body.sequenceJson).startNode.operationPayload.text, "turn on Movie Time");
+});
+
+test("updateRoutine with no actions keeps the existing action tree", async () => {
+  const res = await updateRoutine(fakeAlexaWithRoutine(storedRoutine()), "amzn1.alexa.automation.r1", {
+    name: "Light - Hall - On",
+    dryRun: true,
+  });
+  assert.equal(res.body.name, "Light - Hall - On");
+  assert.equal(JSON.parse(res.body.sequenceJson).startNode.operationPayload.text, "what time is it");
+  assert.deepEqual(JSON.parse(JSON.parse(res.body.triggerJson).payload).utterances, ["lights on", "turn the lights on"]);
+});
+
+test("updateRoutine with a trigger replaces all existing triggers", async () => {
+  const res = await updateRoutine(fakeAlexaWithRoutine(twoTriggerRoutine()), "amzn1.alexa.automation.r1", {
+    trigger: { kind: "utterance", utterance: "movie time", utterances: ["movie time", "showtime", "film night"] },
+    dryRun: true,
+  });
+  assert.equal(res.body.triggerJsonList.length, 1);
+  assert.deepEqual(
+    JSON.parse(JSON.parse(res.body.triggerJson).payload).utterances,
+    ["movie time", "showtime", "film night"],
+  );
+});
+
+test("updateRoutine sends the PUT and surfaces a rejection", async () => {
+  const routine = storedRoutine();
+  const alexa = fakeAlexaWithRoutine(routine);
+  await updateRoutine(alexa, routine.automationId, { name: "New" });
+  assert.equal(routine.name, "New");
+  const rejecting = fakeAlexaWithRoutine(storedRoutine());
+  const httpsGet = rejecting.httpsGet;
+  rejecting.httpsGet = (noCheck, path, cb, flags) =>
+    flags?.method === "PUT" ? cb(null, { message: "Input failed to validate." }) : httpsGet(noCheck, path, cb, flags);
+  await assert.rejects(updateRoutine(rejecting, routine.automationId, { name: "x" }), {
+    message: "Alexa rejected the routine write: Input failed to validate.",
+  });
+});
+
+test("re-encoding a trigger whose payload is already a string does not double-encode it", async () => {
+  const routine = storedRoutine();
+  routine.triggers[0].payload = JSON.stringify(routine.triggers[0].payload);
+  const res = await renameRoutine(fakeAlexaWithRoutine(routine), routine.automationId, "x", true);
+  assert.deepEqual(JSON.parse(JSON.parse(res.body.triggerJson).payload).utterances, ["lights on", "turn the lights on"]);
+});
+
+test("setRoutineEnabled dryRun reports current and requested status without writing", async () => {
+  const alexa = fakeAlexaWithRoutine(storedRoutine());
+  const res = await setRoutineEnabled(alexa, "amzn1.alexa.automation.r1", true, true);
+  assert.deepEqual(res, { dryRun: true, current: "DISABLED", wouldSet: "ENABLED" });
+  assert.ok(!alexa.calls.some((c) => c.flags?.method === "PUT"));
+});
+
+test("routine locale is the first tag of ALEXA_MCP_ACCEPT_LANGUAGE, even a weighted list", () => {
+  assert.equal(routineLocale("en-US,en;q=0.9"), "en-US");
+  assert.equal(routineLocale("en-US"), "en-US");
+  assert.equal(routineLocale(" fr-FR ;q=1"), "fr-FR");
+  assert.equal(routineLocale(""), "de-DE");
 });

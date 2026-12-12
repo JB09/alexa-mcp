@@ -1,0 +1,15 @@
+# Never send the token or local env into a build context.
+.auth/
+.env
+.env.*
+data/
+
+node_modules/
+dist/
+.git/
+.github/
+test/
+scripts/
+*.log
+*.tgz
+.DS_Store

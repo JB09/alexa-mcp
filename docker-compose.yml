@@ -1,0 +1,109 @@
+# Deploy compose. Every value is interpolated from the environment (Compose also
+# auto-loads a sibling `.env` for these `${...}` substitutions), so this file is
+# safe to publish — no secrets are hard-coded. The MCP server is NEVER exposed on
+# a host port: it is reachable only from the proxy network, and an identity-aware
+# authorization proxy (Pomerium in MCP mode) must front it. See README.md.
+#
+# The Amazon token is not an env var: it lives in the `alexa-mcp-data` volume,
+# written once by the `alexa-mcp-auth` login below and refreshed by the server.
+
+services:
+  alexa-mcp:
+    image: ${IMAGE:-ghcr.io/jb09/alexa-mcp:latest}
+    container_name: ${CONTAINER_NAME:-alexa-mcp}
+    restart: unless-stopped
+    # Each variable is set explicitly so exactly what the app receives is visible
+    # here. Defaults match the code and the README's US account settings.
+    environment:
+      ALEXA_MCP_TRANSPORT: http
+      PORT: "8080"
+      BIND: 0.0.0.0
+      ALEXA_MCP_AUTH_PATH: /data/alexa.json
+      # Write tools (create/update/delete routines, …) stay OFF until you have
+      # checked a multi-phrase routine read-only. Each write call still needs
+      # confirm:true. Set to 1 to enable.
+      ALEXA_MCP_ALLOW_WRITE: ${ALEXA_MCP_ALLOW_WRITE:-0}
+      # Amazon account region (US defaults).
+      ALEXA_MCP_AMAZON_PAGE: ${ALEXA_MCP_AMAZON_PAGE:-amazon.com}
+      ALEXA_MCP_ACCEPT_LANGUAGE: ${ALEXA_MCP_ACCEPT_LANGUAGE:-en-US}
+      ALEXA_MCP_MARKETPLACE_ID: ${ALEXA_MCP_MARKETPLACE_ID:-ATVPDKIKX0DER}
+      ALEXA_MCP_TIMEZONE: ${ALEXA_MCP_TIMEZONE:-America/New_York}
+      ALEXA_MCP_PROXY_LANGUAGE: ${ALEXA_MCP_PROXY_LANGUAGE:-en_US}
+      # If a stored token ever stops refreshing, the library may start its login
+      # proxy; keep that on loopback here (log in with alexa-mcp-auth instead).
+      ALEXA_MCP_PROXY_BIND: 127.0.0.1
+      # App-layer check of Pomerium's identity assertion (defense in depth).
+      REQUIRE_POMERIUM_IDENTITY: ${REQUIRE_POMERIUM_IDENTITY:-false}
+      POMERIUM_IDENTITY_HEADER: ${POMERIUM_IDENTITY_HEADER:-x-pomerium-assertion,x-pomerium-jwt-assertion}
+      POMERIUM_JWKS_URL: ${POMERIUM_JWKS_URL:-}
+      POMERIUM_AUDIENCE: ${POMERIUM_AUDIENCE:-}
+      POMERIUM_ISSUER: ${POMERIUM_ISSUER:-}
+      # DNS-rebinding guard. Empty = guard off (the app logs a warning). Set it
+      # to the Host the app actually RECEIVES — behind Pomerium that is usually
+      # the upstream address (alexa-mcp:8080), not the public route name.
+      MCP_ALLOWED_HOSTS: ${MCP_ALLOWED_HOSTS:-}
+      MCP_ALLOWED_ORIGINS: ${MCP_ALLOWED_ORIGINS:-}
+      # tools/list cache lifetime for 2026-07-28 clients; empty = 1 hour.
+      TOOLS_LIST_TTL_MS: ${TOOLS_LIST_TTL_MS:-}
+      # Login watch: how often to check the Amazon login (empty = 1 hour, 0 = off)
+      # and where to POST when a re-login is needed (e.g. a Home Assistant webhook).
+      ALEXA_MCP_LOGIN_CHECK_MS: ${ALEXA_MCP_LOGIN_CHECK_MS:-}
+      ALEXA_MCP_ALERT_WEBHOOK: ${ALEXA_MCP_ALERT_WEBHOOK:-}
+    volumes:
+      - alexa-mcp-data:/data
+    # No published `ports:` on purpose — do not bind a public interface. The
+    # authorization proxy reaches the server by container name over the
+    # internal `proxy` network below; the app listens on port 8080.
+    networks:
+      - proxy
+    labels:
+      # Opt in to Watchtower so weekly CI rebuilds are pulled automatically.
+      - "com.centurylinklabs.watchtower.enable=true"
+    healthcheck:
+      test:
+        - CMD
+        - node
+        - -e
+        - "fetch('http://127.0.0.1:8080/healthz').then(r=>process.exit(r.ok?0:1),()=>process.exit(1))"
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 10s
+
+  # One-time Amazon login. Never started by `docker compose up` (profile);
+  # run it explicitly, finish the login in a browser, and it exits:
+  #
+  #   docker compose run --rm --service-ports alexa-mcp-auth
+  #
+  # Port 3456 is published on the NUC's LAN address only, and only while this
+  # runs — closing it again is just the container exiting.
+  alexa-mcp-auth:
+    image: ${IMAGE:-ghcr.io/jb09/alexa-mcp:latest}
+    profiles: ["auth"]
+    command: ["node", "dist/auth-cli.js"]
+    environment:
+      ALEXA_MCP_AUTH_PATH: /data/alexa.json
+      ALEXA_MCP_AMAZON_PAGE: ${ALEXA_MCP_AMAZON_PAGE:-amazon.com}
+      ALEXA_MCP_ACCEPT_LANGUAGE: ${ALEXA_MCP_ACCEPT_LANGUAGE:-en-US}
+      ALEXA_MCP_PROXY_LANGUAGE: ${ALEXA_MCP_PROXY_LANGUAGE:-en_US}
+      # The NUC's LAN IP. The browser URL must match it byte for byte:
+      # http://<this>:3456/ . Left empty, the login refuses to start. (Not `:?`:
+      # that would block `docker compose up` for the server as well.)
+      ALEXA_MCP_PROXY_IP: ${ALEXA_MCP_PROXY_IP:-}
+      # Amazon lists the login as "<first name>'s <this>"; empty = alexa-mcp.
+      ALEXA_MCP_DEVICE_NAME: ${ALEXA_MCP_DEVICE_NAME:-}
+      ALEXA_MCP_PROXY_PORT: "3456"
+      ALEXA_MCP_PROXY_BIND: 0.0.0.0
+    ports:
+      - "${ALEXA_MCP_PROXY_IP:-127.0.0.1}:3456:3456"
+    volumes:
+      - alexa-mcp-data:/data
+
+volumes:
+  alexa-mcp-data:
+    name: ${DATA_VOLUME:-alexa-mcp-data}
+
+networks:
+  proxy:
+    external: true
+    name: ${PROXY_NETWORK:-pomerium}

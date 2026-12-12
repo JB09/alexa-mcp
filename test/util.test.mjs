@@ -70,3 +70,26 @@ test("broken-reference detection: target missing from the valid set", () => {
   const dangling = targets.filter((t) => !valid.has(t.target));
   assert.deepEqual(dangling.map((d) => d.target), ["dev-GONE"]);
 });
+
+test("library log lines that may carry credentials are dropped, harmless ones pass", async () => {
+  const { isSensitiveLogLine, redactingLogger } = await import("../dist/util.js");
+  const leaky = [
+    JSON.stringify({ refreshToken: "Atnr|x", macDms: { device_private_key: "k" } }),
+    "Alexa-Cookie: Update Cookie session-id = 123-456",
+    "Alexa-Cookie: Sending Request with {\"host\":\"www.amazon.com\"}",
+    "Alexa-Cookie: Result: csrf=abc, Cookie=x",
+    "Handle token registration Start: {}",
+    "Alexa-Cookie: Response (302) - Redirect to https://www.amazon.com/ap/maplanding?openid.oa2.access_token=Atna",
+  ];
+  for (const line of leaky) assert.ok(isSensitiveLogLine(line), line);
+  const fine = [
+    "Alexa-Remote: Use as Login-Amazon-URL: amazon.com",
+    "Alexa-Cookie: Proxy-Mode enabled if needed: 192.168.1.10:3456 to listen on 0.0.0.0",
+    "Alexa-Remote: Authentication checked: true",
+  ];
+  for (const line of fine) assert.ok(!isSensitiveLogLine(line), line);
+  const seen = [];
+  const log = redactingLogger((m) => seen.push(m));
+  [...leaky, ...fine].forEach(log);
+  assert.deepEqual(seen, fine);
+});

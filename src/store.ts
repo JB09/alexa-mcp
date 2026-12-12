@@ -1,4 +1,4 @@
-import { readFileSync, writeFileSync, existsSync, mkdirSync } from "node:fs";
+import { readFileSync, writeFileSync, existsSync, mkdirSync, renameSync, rmSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 
 /**
@@ -25,15 +25,36 @@ export function loadAuth(path: string = AUTH_PATH): CookieData | undefined {
     if (!raw) return undefined;
     return JSON.parse(raw) as CookieData;
   } catch (err) {
-    console.error(`[store] Could not read ${path}: ${(err as Error).message}`);
+    // Name only: a JSON.parse message quotes part of the file (the token).
+    console.error(`[store] Could not read ${path} (${(err as Error).name}); log in again with \`npm run auth\`.`);
     return undefined;
   }
 }
 
+/**
+ * Writes the token atomically (temp file + rename), so a container stopped
+ * mid-write never leaves a half-written token behind, and the server never
+ * reads one the login container is still writing. Skips the write when the
+ * file already holds exactly this data (the library re-announces the stored
+ * token on every start).
+ */
 export function saveAuth(data: CookieData, path: string = AUTH_PATH): void {
   const dir = dirname(path);
   if (!existsSync(dir)) mkdirSync(dir, { recursive: true, mode: 0o700 });
-  writeFileSync(path, JSON.stringify(data, null, 2), { mode: 0o600 });
+  const json = JSON.stringify(data, null, 2);
+  try {
+    if (readFileSync(path, "utf8") === json) return;
+  } catch {
+    // no file yet
+  }
+  const tmp = `${path}.${process.pid}.tmp`;
+  try {
+    writeFileSync(tmp, json, { mode: 0o600 });
+    renameSync(tmp, path);
+  } catch (err) {
+    rmSync(tmp, { force: true });
+    throw err;
+  }
 }
 
 export function hasAuth(path: string = AUTH_PATH): boolean {

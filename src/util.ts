@@ -38,3 +38,23 @@ export function collectRoutineTargets(routine: any): { target: string; op: strin
   walk(routine?.sequence?.startNode);
   return out;
 }
+
+/**
+ * True for a library log line that may carry credentials. alexa-remote2 logs
+ * the whole stored registration (refreshToken, macDms, cookies) as JSON, and
+ * alexa-cookie2 logs cookie values, the CSRF token and full request options.
+ * Fails closed: any line with JSON, a `key=value`, or a credential word is
+ * treated as sensitive and never printed.
+ */
+export function isSensitiveLogLine(msg: unknown): boolean {
+  // Ignore the library's own "Alexa-Cookie:" tag; judge what follows it.
+  const s = String(msg ?? "").replace(/^\s*Alexa-(Cookie|Remote):\s*/i, "");
+  return /[{}=]|cookie|token|csrf|registration|macdms|adp_|private.?key|authori[sz]ation|bearer|password|session|redirect to/i.test(s);
+}
+
+/** Wraps a logger so library lines that may carry credentials are dropped. */
+export function redactingLogger(log: (msg: string) => void): (msg: string) => void {
+  return (msg: string) => {
+    if (!isSensitiveLogLine(msg)) log(msg);
+  };
+}

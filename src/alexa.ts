@@ -1,5 +1,6 @@
 import AlexaRemote from "alexa-remote2";
-import { loadAuth, saveAuth, CookieData } from "./store.js";
+import { AUTH_PATH, loadAuth, saveAuth, CookieData } from "./store.js";
+import { redactingLogger } from "./util.js";
 
 /**
  * Central alexa-remote2 initialization.
@@ -17,12 +18,18 @@ import { loadAuth, saveAuth, CookieData } from "./store.js";
 
 export interface AlexaConfig {
   amazonPage: string;        // e.g. "amazon.de"
-  acceptLanguage: string;    // e.g. "de-DE"
+  acceptLanguage: string;    // e.g. "de-DE" (Accept-Language header)
+  proxyLanguage: string;     // e.g. "en_US" (language= param on the proxy login page)
   proxyOwnIp: string;        // IP/host the browser reaches the proxy at
   proxyPort: number;
   proxyListenBind?: string;  // "0.0.0.0" to be reachable from other devices
   cookieRefreshIntervalMs: number;
   usePushConnection: boolean; // push connection; not needed for pure auditing
+  /**
+   * App name sent when the login registers this server as a device. Amazon
+   * lists it under Manage Your Content and Devices as "<first name>'s <name>".
+   */
+  deviceAppName: string;
   logger?: (msg: string) => void;
 }
 
@@ -30,6 +37,7 @@ export function defaultConfig(): AlexaConfig {
   return {
     amazonPage: process.env.ALEXA_MCP_AMAZON_PAGE ?? "amazon.de",
     acceptLanguage: process.env.ALEXA_MCP_ACCEPT_LANGUAGE ?? "de-DE",
+    proxyLanguage: process.env.ALEXA_MCP_PROXY_LANGUAGE ?? "en_US",
     proxyOwnIp: process.env.ALEXA_MCP_PROXY_IP ?? "127.0.0.1",
     proxyPort: Number(process.env.ALEXA_MCP_PROXY_PORT ?? 3456),
     proxyListenBind: process.env.ALEXA_MCP_PROXY_BIND ?? "0.0.0.0",
@@ -37,8 +45,48 @@ export function defaultConfig(): AlexaConfig {
       process.env.ALEXA_MCP_REFRESH_MS ?? 4 * 24 * 60 * 60 * 1000, // 4 days
     ),
     usePushConnection: (process.env.ALEXA_MCP_WS_MQTT ?? "false") === "true",
+    // `||`, not `??`: compose passes an unset variable through as "".
+    deviceAppName: process.env.ALEXA_MCP_DEVICE_NAME || "alexa-mcp",
     logger: undefined,
   };
+}
+
+/**
+ * The app name to hand the libraries. A token keeps the name it was registered
+ * under, so its refreshes match that registration; the configured name only
+ * applies to a new login. (alexa-cookie2's own default, "ioBroker Alexa2", is
+ * why an unnamed login shows up in Amazon as "<first name>'s ioBroker Alexa2".)
+ */
+export function registrationName(cfg: Pick<AlexaConfig, "deviceAppName">, stored?: CookieData | null): string {
+  const name = stored?.deviceAppName;
+  return typeof name === "string" && name.trim() ? name : cfg.deviceAppName;
+}
+
+/**
+ * True for the errors that mean the stored login is gone and only a fresh
+ * one-time login (the proxy login) will fix it: no token file, or Amazon
+ * refusing the token and the automatic cookie renewal failing too.
+ */
+export function needsRelogin(message: string): boolean {
+  return /No Alexa auth found|re-login needed|Cookie invalid|Renew unsuccessful|401 Unauthorized|No former registration data|please open http|login to amazon/i.test(
+    message,
+  );
+}
+
+/**
+ * Stops a client's refresh timer and any login proxy the library started.
+ * After a failed refresh alexa-cookie2 falls back to its proxy login and
+ * starts listening on ALEXA_MCP_PROXY_PORT inside whatever process asked; in
+ * the server nobody can reach it (the login has its own container).
+ */
+export function stopClient(alexa: AlexaRemote): void {
+  const a = alexa as unknown as { stop?: () => void; stopProxyServer?: (cb?: () => void) => void };
+  try {
+    a.stop?.();
+    a.stopProxyServer?.();
+  } catch {
+    // best effort
+  }
 }
 
 /** Detects the "Please open http://…" login prompt from alexa-cookie2. */
@@ -74,7 +122,7 @@ export function initAlexa(
   if (!stored && !interactive) {
     return Promise.reject(
       new Error(
-        "No Alexa auth found (.auth/alexa.json). Run `npm run auth` first to log in once.",
+        `No Alexa auth found (${AUTH_PATH}). Run \`npm run auth\` first to log in once.`,
       ),
     );
   }
@@ -88,8 +136,13 @@ export function initAlexa(
   alexa.on("cookie", () => {
     const data = (alexa as unknown as { cookieData?: CookieData }).cookieData;
     if (data && typeof data === "object" && Object.keys(data).length > 0) {
-      saveAuth(data);
-      (cfg.logger ?? (() => {}))("[alexa] Token updated and persisted.");
+      try {
+        saveAuth(data);
+        (cfg.logger ?? (() => {}))("[alexa] Token updated and persisted.");
+      } catch (err) {
+        // Thrown inside the library's event; never let it take the client down.
+        (cfg.logger ?? console.error)(`[alexa] Could not save the token to ${AUTH_PATH} (${(err as Error).name}).`);
+      }
     }
   });
 
@@ -113,16 +166,32 @@ export function initAlexa(
         proxyLogLevel: "warn",
         bluetooth: false,
         notifications: false,
-        logger: cfg.logger,
+        // Never hand the libraries a raw logger: they log the token file and
+        // cookie values. Lines that might carry credentials are dropped.
+        logger: cfg.logger && redactingLogger(cfg.logger),
         amazonPage: cfg.amazonPage,
         acceptLanguage: cfg.acceptLanguage,
+        amazonPageProxyLanguage: cfg.proxyLanguage,
+        deviceAppName: registrationName(cfg, stored),
         usePushConnection: cfg.usePushConnection,
         cookieRefreshInterval: cfg.cookieRefreshIntervalMs,
       } as any,
       (err?: Error) => {
         if (settled) {
           // Re-fired by the refresh timer: just log; the promise is long resolved.
-          if (err) (cfg.logger ?? console.error)(`[alexa] refresh error: ${err.message}`);
+          if (err && !interactive && isProxyPrompt(err)) {
+            // The refresh failed (Amazon refused the token, or could not be
+            // reached: the library treats both alike) and the library fell
+            // back to a proxy login nobody can reach here. Close it. The next
+            // call starts over from the token file; the login watch tells a
+            // refused login from an outage before it alerts.
+            (alexa as unknown as { stopProxyServer?: () => void }).stopProxyServer?.();
+            (cfg.logger ?? console.error)(
+              "[alexa] Cookie refresh failed: Amazon refused the stored login or could not be reached.",
+            );
+          } else if (err) {
+            (cfg.logger ?? console.error)(`[alexa] refresh error: ${err.message}`);
+          }
           return;
         }
         // alexa-cookie2 calls this callback TWICE: first with the
@@ -138,6 +207,9 @@ export function initAlexa(
         }
         settled = true;
         if (err) {
+          // This client is abandoned: stop its timer and any proxy it started,
+          // or every retry would leave another one behind.
+          if (!interactive) stopClient(alexa);
           if (!interactive && isProxyPrompt(err)) {
             reject(new Error("Alexa token expired/invalid — re-login needed: `npm run auth`."));
           } else {
