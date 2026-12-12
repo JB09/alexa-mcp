@@ -1159,9 +1159,9 @@ if (ALLOW_WRITE) {
 }
 
 const RELOGIN_STEPS =
-  "Log in (one time): on the NUC run " +
-  "`ALEXA_MCP_PROXY_IP=<NUC LAN IP> docker compose run --rm --service-ports alexa-mcp-auth`, then open " +
-  "http://<NUC LAN IP>:3456/ in a browser on your network (not one with the Alexa app). No restart needed afterwards.";
+  "Log in (one time): on the Docker host run " +
+  "`ALEXA_MCP_PROXY_IP=<host LAN IP> docker compose run --rm --service-ports alexa-mcp-auth`, then open " +
+  "http://<host LAN IP>:3456/ in a browser on your network (not one with the Alexa app). No restart needed afterwards.";
 
 function hint(e: any): string {
   const msg = e?.message ?? String(e);

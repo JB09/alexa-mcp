@@ -1,7 +1,7 @@
 /**
  * One-time Amazon login, run by the compose `alexa-mcp-auth` service:
  *
- *   ALEXA_MCP_PROXY_IP=<NUC LAN IP> docker compose run --rm --service-ports alexa-mcp-auth
+ *   ALEXA_MCP_PROXY_IP=<host LAN IP> docker compose run --rm --service-ports alexa-mcp-auth
  *
  * Starts the login proxy, shows the URL, and waits for the login. After a
  * successful login a smoke test (device list) runs and the token is stored on
@@ -16,7 +16,7 @@ async function main() {
 
   // The URL we print MUST use proxyOwnIp — alexa-cookie2 builds its redirect
   // URLs with it, and proxyOwnIp must byte-match the browser URL. Compose
-  // passes ALEXA_MCP_PROXY_IP (the NUC's LAN IP) through, or "" when unset.
+  // passes ALEXA_MCP_PROXY_IP (the Docker host's LAN IP) through, or "" when unset.
   const displayIp = cfg.proxyOwnIp;
 
   const alreadyAuthed = hasAuth();
@@ -27,7 +27,7 @@ async function main() {
   // the library falls back to that same login page.
   if (!displayIp) {
     console.error(
-      "ALEXA_MCP_PROXY_IP is empty. Set it to the NUC's LAN IP " +
+      "ALEXA_MCP_PROXY_IP is empty. Set it to the Docker host's LAN IP " +
         "(the browser URL must be exactly http://<that IP>:" + cfg.proxyPort + "/), e.g.\n" +
         "  ALEXA_MCP_PROXY_IP=192.168.1.10 docker compose run --rm --service-ports alexa-mcp-auth",
     );
