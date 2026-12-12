@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { flattenAppliances, collectRoutineTargets } from "../dist/util.js";
+import { flattenAppliances, collectRoutineTargets, mapSmarthomeEntities } from "../dist/util.js";
 
 test("flattenAppliances walks the nested phoenix tree + dedupes by applianceId", () => {
   const phoenix = {
@@ -92,4 +92,37 @@ test("library log lines that may carry credentials are dropped, harmless ones pa
   const log = redactingLogger((m) => seen.push(m));
   [...leaky, ...fine].forEach(log);
   assert.deepEqual(seen, fine);
+});
+
+test("mapSmarthomeEntities reports Amazon's category as type and filters on it", () => {
+  // Shaped like GET /api/behaviors/entities?skillId=amzn1.ask.1p.smarthome:
+  // the category lives in providerData.categoryType.
+  const raw = [
+    { id: "s1", displayName: "Garage Party", providerData: { categoryType: "SCENE" } },
+    { id: "g1", displayName: "Kitchen", providerData: { categoryType: "GROUP" } },
+    { id: "a1", displayName: "Kitchen", providerData: { categoryType: "APPLIANCE" } },
+    { id: "virtual@LIGHT@X", displayName: "Lights", providerData: { categoryType: "VIRTUAL_TEST" } },
+    { id: "n1", displayName: "No category" },
+  ];
+
+  assert.deepEqual(mapSmarthomeEntities(raw), [
+    { name: "Garage Party", type: "SCENE", id: "s1" },
+    { name: "Kitchen", type: "GROUP", id: "g1" },
+    { name: "Kitchen", type: "APPLIANCE", id: "a1" },
+    { name: "Lights", type: "VIRTUAL_TEST", id: "virtual@LIGHT@X" },
+    { name: "No category", type: undefined, id: "n1" },
+  ]);
+
+  // type matches the category exactly, ignoring case.
+  assert.deepEqual(mapSmarthomeEntities(raw, { type: "scene" }).map((e) => e.id), ["s1"]);
+  assert.deepEqual(mapSmarthomeEntities(raw, { type: "GROUP" }).map((e) => e.id), ["g1"]);
+  assert.deepEqual(mapSmarthomeEntities(raw, { type: "VIRTUAL" }), []);
+
+  // filter still searches the whole raw record, and combines with type.
+  assert.deepEqual(mapSmarthomeEntities(raw, { filter: "kitchen" }).map((e) => e.id), ["g1", "a1"]);
+  assert.deepEqual(mapSmarthomeEntities(raw, { filter: "kitchen", type: "appliance" }).map((e) => e.id), ["a1"]);
+
+  // Anything that isn't a list maps to an empty list.
+  assert.deepEqual(mapSmarthomeEntities(null), []);
+  assert.deepEqual(mapSmarthomeEntities({ error: "x" }), []);
 });
