@@ -59,6 +59,8 @@ async function main() {
     console.error(" 2. Sign in with your Amazon account (including 2FA).");
     console.error(" 3. Your credentials go only to Amazon; the proxy only captures");
     console.error("    the session cookie + refreshToken afterwards.");
+    console.error(` 4. Amazon then lists this login as "<your first name>'s ${cfg.deviceAppName}"`);
+    console.error("    under Manage Your Content and Devices. Remove it there to sign out.");
     if (displayIp === "127.0.0.1" && lanIps.length) {
       console.error("");
       console.error(" Logging in from ANOTHER device? proxyOwnIp must match the browser");

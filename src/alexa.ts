@@ -25,6 +25,11 @@ export interface AlexaConfig {
   proxyListenBind?: string;  // "0.0.0.0" to be reachable from other devices
   cookieRefreshIntervalMs: number;
   usePushConnection: boolean; // push connection; not needed for pure auditing
+  /**
+   * App name sent when the login registers this server as a device. Amazon
+   * lists it under Manage Your Content and Devices as "<first name>'s <name>".
+   */
+  deviceAppName: string;
   logger?: (msg: string) => void;
 }
 
@@ -40,8 +45,32 @@ export function defaultConfig(): AlexaConfig {
       process.env.ALEXA_MCP_REFRESH_MS ?? 4 * 24 * 60 * 60 * 1000, // 4 days
     ),
     usePushConnection: (process.env.ALEXA_MCP_WS_MQTT ?? "false") === "true",
+    // `||`, not `??`: compose passes an unset variable through as "".
+    deviceAppName: process.env.ALEXA_MCP_DEVICE_NAME || "alexa-mcp",
     logger: undefined,
   };
+}
+
+/**
+ * The app name to hand the libraries. A token keeps the name it was registered
+ * under, so its refreshes match that registration; the configured name only
+ * applies to a new login. (alexa-cookie2's own default, "ioBroker Alexa2", is
+ * why an unnamed login shows up in Amazon as "<first name>'s ioBroker Alexa2".)
+ */
+export function registrationName(cfg: Pick<AlexaConfig, "deviceAppName">, stored?: CookieData | null): string {
+  const name = stored?.deviceAppName;
+  return typeof name === "string" && name.trim() ? name : cfg.deviceAppName;
+}
+
+/**
+ * True for the errors that mean the stored login is gone and only a fresh
+ * one-time login (the proxy login) will fix it: no token file, or Amazon
+ * refusing the token and the automatic cookie renewal failing too.
+ */
+export function needsRelogin(message: string): boolean {
+  return /No Alexa auth found|re-login needed|Cookie invalid|Renew unsuccessful|401 Unauthorized|No former registration data|please open http|login to amazon/i.test(
+    message,
+  );
 }
 
 /** Detects the "Please open http://…" login prompt from alexa-cookie2. */
@@ -122,6 +151,7 @@ export function initAlexa(
         amazonPage: cfg.amazonPage,
         acceptLanguage: cfg.acceptLanguage,
         amazonPageProxyLanguage: cfg.proxyLanguage,
+        deviceAppName: registrationName(cfg, stored),
         usePushConnection: cfg.usePushConnection,
         cookieRefreshInterval: cfg.cookieRefreshIntervalMs,
       } as any,

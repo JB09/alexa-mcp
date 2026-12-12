@@ -39,6 +39,21 @@ Non-obvious behaviors verified in the source:
    the same callback. Guard against resolving your promise more than once.
 4. **`proxyOwnIp` must byte-match the URL opened in the browser** (default `127.0.0.1`), or
    Amazon serves a dead-end "use the app" page.
+5. **The login registers a device named after `deviceAppName`.** Amazon shows it as
+   "<first name>'s <deviceAppName>"; alexa-cookie2's default is `ioBroker Alexa2`. We pass
+   `ALEXA_MCP_DEVICE_NAME` (default `alexa-mcp`) for a new login, but the name stored in the
+   token's `deviceAppName` once one exists (`registrationName()`), because the refresh calls
+   send it as `app_name` and should match the registration.
+
+### Staying logged in
+
+Two layers, both in the library: every `ALEXA_MCP_REFRESH_MS` (4 days) the `init` re-runs and
+exchanges the `refreshToken` for fresh cookies (`/auth/token`, `/ap/exchangetoken/cookies`), and
+`httpsGet` re-checks authentication at most every 30 minutes and re-runs `init` if it fails.
+Neither can redo the full email + password + 2FA login (alexa-cookie2 supports only the proxy
+login), and the server stores neither password nor 2FA key. When the refresh token itself is
+refused, tool calls fail with `Cookie invalid, Renew unsuccessful` / `401 Unauthorized`;
+`needsRelogin()` recognizes those and the tool error tells the user to run the login again.
 
 ### Token persistence
 

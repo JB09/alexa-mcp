@@ -17,7 +17,7 @@ import { realpathSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { z } from "zod";
 import type AlexaRemote from "alexa-remote2";
-import { initAlexa } from "./alexa.js";
+import { initAlexa, needsRelogin } from "./alexa.js";
 import {
   writeRoutine,
   updateRoutine,
@@ -1156,9 +1156,10 @@ if (ALLOW_WRITE) {
 
 function hint(e: any): string {
   const msg = e?.message ?? String(e);
-  if (/\.auth\/alexa\.json|No Alexa auth|re-login needed/.test(msg)) {
+  if (/\.auth\/alexa\.json/.test(msg) || needsRelogin(msg)) {
     return (
-      `${msg}\n-> Log in once: run \`npm run auth\` in the alexa-mcp directory ` +
+      `${msg}\n-> The Amazon login is missing or no longer accepted. Log in again (one time): ` +
+      `run \`npm run auth\` in the alexa-mcp directory ` +
       `(Docker: \`docker compose run --rm --service-ports alexa-mcp-auth\`).`
     );
   }

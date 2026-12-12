@@ -86,6 +86,8 @@ services:
       # http://<this>:3456/ . Left empty, the login refuses to start. (Not `:?`:
       # that would block `docker compose up` for the server as well.)
       ALEXA_MCP_PROXY_IP: ${ALEXA_MCP_PROXY_IP:-}
+      # Amazon lists the login as "<first name>'s <this>"; empty = alexa-mcp.
+      ALEXA_MCP_DEVICE_NAME: ${ALEXA_MCP_DEVICE_NAME:-}
       ALEXA_MCP_PROXY_PORT: "3456"
       ALEXA_MCP_PROXY_BIND: 0.0.0.0
     ports:

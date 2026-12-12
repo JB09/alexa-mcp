@@ -66,6 +66,19 @@ npm run smoke       # lists devices, routines, scenes (read-only)
    (git-ignored) and refreshed automatically afterwards (every 4 days).
 4. A smoke test (device list) runs. Done.
 
+Amazon lists the login as a device named "&lt;your first name&gt;'s alexa-mcp" under *Manage Your
+Content and Devices* (set `ALEXA_MCP_DEVICE_NAME` before logging in to change it). A token keeps
+the name it was registered with; the setting only affects the next login.
+
+**How long it lasts.** Unlike Home Assistant's Alexa Media Player, this server never stores your
+password or 2-step verification key, so it cannot redo the full login on its own. It does not need
+to for routine expiry: the login library renews the session cookies from the stored refresh
+token every 4 days, and again whenever an authentication check fails. You log in again only when
+Amazon stops accepting that refresh token: after a password change, "sign out of all devices", or
+removing the device in your Amazon account, or when Amazon changes its login API (then update the
+image first; for example, Amazon broke refresh and login in June 2026 and `alexa-cookie2` 5.0.4
+fixed it). A tool call then fails with a message that says to log in again.
+
 **Logging in from another device?** `proxyOwnIp` must match the URL in your browser exactly:
 
 ```bash
@@ -304,6 +317,7 @@ These are already the defaults in `docker-compose.yml` and `.env.example`.
 | `ALEXA_MCP_PROXY_PORT` | `3456` | Proxy port for the login |
 | `ALEXA_MCP_PROXY_BIND` | `0.0.0.0` | Proxy bind address |
 | `ALEXA_MCP_REFRESH_MS` | `345600000` (4 d) | Token refresh interval |
+| `ALEXA_MCP_DEVICE_NAME` | `alexa-mcp` | Name of the device the login registers; Amazon shows "&lt;first name&gt;'s &lt;name&gt;". Applies to the next login |
 | `ALEXA_MCP_ALLOW_WRITE` | – | `1` enables the destructive tools |
 | `ALEXA_MCP_AUTH_PATH` | `.auth/alexa.json` (image: `/data/alexa.json`) | Token file location |
 | `ALEXA_MCP_TRANSPORT` | `stdio` | `http` serves stateless Streamable HTTP at `/mcp` (image default) |
@@ -325,8 +339,8 @@ These are already the defaults in `docker-compose.yml` and `.env.example`.
   it reaches a log. Treat that file, and backups of the volume, like a password.
 - The login proxy binds to `0.0.0.0` by default so you can log in from another device; set
   `ALEXA_MCP_PROXY_BIND=127.0.0.1` to keep it local-only.
-- To fully sign out, delete `./.auth/alexa.json` (and remove the registered "device" from
-  *Amazon → Manage Your Content and Devices*).
+- To fully sign out, delete `./.auth/alexa.json` (and remove the registered device,
+  "&lt;your first name&gt;'s alexa-mcp", from *Amazon → Manage Your Content and Devices*).
 
 ## Known limitations
 
