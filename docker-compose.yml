@@ -45,6 +45,10 @@ services:
       MCP_ALLOWED_ORIGINS: ${MCP_ALLOWED_ORIGINS:-}
       # tools/list cache lifetime for 2026-07-28 clients; empty = 1 hour.
       TOOLS_LIST_TTL_MS: ${TOOLS_LIST_TTL_MS:-}
+      # Login watch: how often to check the Amazon login (empty = 1 hour, 0 = off)
+      # and where to POST when a re-login is needed (e.g. a Home Assistant webhook).
+      ALEXA_MCP_LOGIN_CHECK_MS: ${ALEXA_MCP_LOGIN_CHECK_MS:-}
+      ALEXA_MCP_ALERT_WEBHOOK: ${ALEXA_MCP_ALERT_WEBHOOK:-}
     volumes:
       - alexa-mcp-data:/data
     # No published `ports:` on purpose — do not bind a public interface. The

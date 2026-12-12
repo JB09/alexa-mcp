@@ -73,6 +73,22 @@ export function needsRelogin(message: string): boolean {
   );
 }
 
+/**
+ * Stops a client's refresh timer and any login proxy the library started.
+ * After a failed refresh alexa-cookie2 falls back to its proxy login and
+ * starts listening on ALEXA_MCP_PROXY_PORT inside whatever process asked; in
+ * the server nobody can reach it (the login has its own container).
+ */
+export function stopClient(alexa: AlexaRemote): void {
+  const a = alexa as unknown as { stop?: () => void; stopProxyServer?: (cb?: () => void) => void };
+  try {
+    a.stop?.();
+    a.stopProxyServer?.();
+  } catch {
+    // best effort
+  }
+}
+
 /** Detects the "Please open http://…" login prompt from alexa-cookie2. */
 function isProxyPrompt(err: Error): boolean {
   return /please open|login to amazon/i.test(err.message ?? "");
@@ -158,7 +174,17 @@ export function initAlexa(
       (err?: Error) => {
         if (settled) {
           // Re-fired by the refresh timer: just log; the promise is long resolved.
-          if (err) (cfg.logger ?? console.error)(`[alexa] refresh error: ${err.message}`);
+          if (err && !interactive && isProxyPrompt(err)) {
+            // The refresh token was refused and the library fell back to a
+            // proxy login nobody can reach here. Close it; the next call
+            // fails with a re-login message (and the login watch alerts).
+            (alexa as unknown as { stopProxyServer?: () => void }).stopProxyServer?.();
+            (cfg.logger ?? console.error)(
+              "[alexa] refresh failed: Amazon no longer accepts the stored login - re-login needed.",
+            );
+          } else if (err) {
+            (cfg.logger ?? console.error)(`[alexa] refresh error: ${err.message}`);
+          }
           return;
         }
         // alexa-cookie2 calls this callback TWICE: first with the
@@ -174,6 +200,9 @@ export function initAlexa(
         }
         settled = true;
         if (err) {
+          // This client is abandoned: stop its timer and any proxy it started,
+          // or every retry would leave another one behind.
+          if (!interactive) stopClient(alexa);
           if (!interactive && isProxyPrompt(err)) {
             reject(new Error("Alexa token expired/invalid — re-login needed: `npm run auth`."));
           } else {

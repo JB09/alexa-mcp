@@ -55,6 +55,22 @@ login), and the server stores neither password nor 2FA key. When the refresh tok
 refused, tool calls fail with `Cookie invalid, Renew unsuccessful` / `401 Unauthorized`;
 `needsRelogin()` recognizes those and the tool error tells the user to run the login again.
 
+A refused refresh token also makes alexa-cookie2 fall back to its proxy login, which starts a
+listener on `ALEXA_MCP_PROXY_PORT` in whatever process asked. In the server nobody can reach it,
+so `stopClient()` (`stop()` + `stopProxyServer()`) runs on every client that is abandoned.
+
+The shared client lives in `src/session.ts`. On any re-login error it is dropped (`resetAlexa()`),
+so the next call reads the token file again and a login done in the login container takes effect
+without a restart. In HTTP mode `src/watchdog.ts` probes `/api/customer-status` through
+`httpsGet(false, …)` (the path the tools use, including the library's own renewal) every
+`ALEXA_MCP_LOGIN_CHECK_MS`. On the first re-login error it logs `LOG IN AGAIN` and POSTs to
+`ALEXA_MCP_ALERT_WEBHOOK`; on recovery it POSTs `login-ok`. While logged out it only stats the token
+file every 30 s (no Amazon traffic) and probes as soon as the file changes. Errors that do not
+mean a logout (network, 5xx) never change the state. Because alexa-remote2 answers ANY failed
+refresh (Amazon unreachable included) by falling back to the proxy login, a re-login error alerts
+only if `https://api.amazon.com/` answers at all and the error is still there on a second check
+10 minutes later; a missing token file alerts at once.
+
 ### Token persistence
 
 The full `formerRegistrationData` object is persisted verbatim (field-agnostic) to

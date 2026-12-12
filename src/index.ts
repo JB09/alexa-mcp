@@ -17,7 +17,8 @@ import { realpathSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { z } from "zod";
 import type AlexaRemote from "alexa-remote2";
-import { initAlexa, needsRelogin } from "./alexa.js";
+import { needsRelogin } from "./alexa.js";
+import { getAlexa, resetAlexa } from "./session.js";
 import {
   writeRoutine,
   updateRoutine,
@@ -32,19 +33,7 @@ import { run } from "./run.js";
 
 const ALLOW_WRITE = process.env.ALEXA_MCP_ALLOW_WRITE === "1";
 
-// -- Lazy Alexa singleton ---------------------------------------------------
-let alexaPromise: Promise<AlexaRemote> | null = null;
-async function getAlexa(): Promise<AlexaRemote> {
-  if (!alexaPromise) {
-    alexaPromise = initAlexa(undefined, /* interactive */ false)
-      .then((r) => r.alexa)
-      .catch((err) => {
-        alexaPromise = null; // retry on the next tool call
-        throw err;
-      });
-  }
-  return alexaPromise;
-}
+// -- Shared Alexa client (session.ts): one for every server instance ------
 
 // Callback API -> Promise (the library uses (err, body) callbacks).
 function call<T>(fn: (cb: (err: any, body: T) => void) => void): Promise<T> {
@@ -1157,6 +1146,9 @@ if (ALLOW_WRITE) {
 function hint(e: any): string {
   const msg = e?.message ?? String(e);
   if (/\.auth\/alexa\.json/.test(msg) || needsRelogin(msg)) {
+    // Drop the dead client so the next call reads the token file again: a
+    // re-login in the login container then works without a restart.
+    resetAlexa();
     return (
       `${msg}\n-> The Amazon login is missing or no longer accepted. Log in again (one time): ` +
       `run \`npm run auth\` in the alexa-mcp directory ` +

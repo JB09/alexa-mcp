@@ -77,7 +77,8 @@ token every 4 days, and again whenever an authentication check fails. You log in
 Amazon stops accepting that refresh token: after a password change, "sign out of all devices", or
 removing the device in your Amazon account, or when Amazon changes its login API (then update the
 image first; for example, Amazon broke refresh and login in June 2026 and `alexa-cookie2` 5.0.4
-fixed it). A tool call then fails with a message that says to log in again.
+fixed it). A tool call then fails with a message that says to log in again, and in HTTP mode the login
+watch alerts you (see *Getting told to log in again*).
 
 **Logging in from another device?** `proxyOwnIp` must match the URL in your browser exactly:
 
@@ -149,9 +150,51 @@ ALEXA_MCP_PROXY_IP=<nuc-lan-ip> docker compose run --rm --service-ports alexa-mc
 Open `http://<nuc-lan-ip>:3456/` in a browser on a machine **without** the Alexa app installed
 and sign in (Amazon requires app-based 2FA). Port 3456 is published on that LAN address only by
 this one-off container, so it closes again when the login finishes. The running server picks the
-token up on its next tool call and refreshes it in the volume every 4 days. If Amazon ever
-revokes it, re-run the same command, then `docker compose restart alexa-mcp` (a running server
-keeps the session it already loaded).
+token up by itself (within 30 seconds, or on the next tool call) and refreshes it in the volume
+every 4 days. Put `ALEXA_MCP_PROXY_IP=<nuc-lan-ip>` in `.env` and the command shortens to
+`docker compose run --rm --service-ports alexa-mcp-auth`.
+
+**Where you log in from.** Run the command on the NUC; over SSH is fine, it needs no screen. Open
+the page from any computer on your home network that does not have the Alexa app (a phone with
+the app tends to hand the login over to the app). Away from home you need a VPN into that network:
+the login page cannot go through Pomerium, because the login library builds its URLs as
+`http://<ALEXA_MCP_PROXY_IP>:3456/`.
+
+### Getting told to log in again
+
+In HTTP mode the server checks every hour (`ALEXA_MCP_LOGIN_CHECK_MS`) that Amazon still accepts
+the login. When it does not, the log says `LOG IN AGAIN` with the command to run, and if
+`ALEXA_MCP_ALERT_WEBHOOK` is set the server POSTs this JSON to it:
+
+```json
+{ "source": "alexa-mcp", "event": "relogin-needed", "message": "Alexa MCP needs an Amazon login. ...", "time": "..." }
+```
+
+and once more with `"event": "login-ok"` when the login works again. Network errors and Amazon
+outages do not count. The Alexa library reports a failed refresh the same way whatever the cause,
+so before alerting the server checks that Amazon answers at all and that the login is still
+refused 10 minutes later. A missing token alerts at once: the first check runs a few seconds after
+start, so a fresh install alerts until you do the one-time login. Tool calls fail with the same
+instructions in the meantime.
+
+With Home Assistant, a webhook automation turns that into a phone notification:
+
+```yaml
+- alias: Alexa MCP needs an Amazon login
+  triggers:
+    - trigger: webhook
+      webhook_id: alexa-mcp-<random string>   # treat it like a password
+      allowed_methods: [POST]
+      local_only: true
+  actions:
+    - action: notify.mobile_app_<your_phone>
+      data:
+        title: "Alexa MCP"
+        message: "{{ trigger.json.message }}"
+```
+
+Then set `ALEXA_MCP_ALERT_WEBHOOK=http://<home-assistant-lan-ip>:8123/api/webhook/alexa-mcp-<random string>`
+in `.env` and `docker compose up -d`. The server never logs that URL.
 
 **Pomerium route** (pathless upstream so `/mcp` passes through):
 
@@ -317,6 +360,8 @@ These are already the defaults in `docker-compose.yml` and `.env.example`.
 | `ALEXA_MCP_PROXY_PORT` | `3456` | Proxy port for the login |
 | `ALEXA_MCP_PROXY_BIND` | `0.0.0.0` | Proxy bind address |
 | `ALEXA_MCP_REFRESH_MS` | `345600000` (4 d) | Token refresh interval |
+| `ALEXA_MCP_LOGIN_CHECK_MS` | `3600000` (1 h) | HTTP mode: how often to check that Amazon still accepts the login. `0` = off |
+| `ALEXA_MCP_ALERT_WEBHOOK` | – | HTTP mode: URL that gets a JSON POST when a re-login is needed and when the login works again (e.g. a Home Assistant webhook). Never logged |
 | `ALEXA_MCP_DEVICE_NAME` | `alexa-mcp` | Name of the device the login registers; Amazon shows "&lt;first name&gt;'s &lt;name&gt;". Applies to the next login |
 | `ALEXA_MCP_ALLOW_WRITE` | – | `1` enables the destructive tools |
 | `ALEXA_MCP_AUTH_PATH` | `.auth/alexa.json` (image: `/data/alexa.json`) | Token file location |

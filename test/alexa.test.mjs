@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { defaultConfig, registrationName, needsRelogin } from "../dist/alexa.js";
+import { defaultConfig, registrationName, needsRelogin, stopClient } from "../dist/alexa.js";
 
 test("proxy login page language comes from ALEXA_MCP_PROXY_LANGUAGE, default en_US", () => {
   const saved = process.env.ALEXA_MCP_PROXY_LANGUAGE;
@@ -51,4 +51,12 @@ test("errors that mean the login is gone are recognized; ordinary failures are n
   for (const msg of ["no JSON", "socket hang up", "No routine with automationId=x", "Request timed out"]) {
     assert.ok(!needsRelogin(msg), msg);
   }
+});
+
+test("an abandoned client gets its refresh timer and its login proxy stopped", () => {
+  const calls = [];
+  stopClient({ stop: () => calls.push("stop"), stopProxyServer: () => calls.push("proxy") });
+  assert.deepEqual(calls, ["stop", "proxy"]);
+  // Best effort: a client that throws while stopping does not throw here.
+  stopClient({ stop: () => { throw new Error("boom"); } });
 });

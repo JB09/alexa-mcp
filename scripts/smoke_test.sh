@@ -10,7 +10,8 @@
 #
 #   Phase 1  2025-era stateless handshake + tools/list + a real tools/call over
 #            a NON-localhost Host, with no session id and with a fresh one per
-#            request (claude.ai's connector), read-only by default
+#            request (claude.ai's connector), read-only by default, and the
+#            login watch reporting that there is no Amazon login yet
 #   Phase 2  MCP 2026-07-28: server/discover, tools/list and tools/call with no
 #            initialize and no session, the tools/list cache hint, and -32020
 #            when a standard header disagrees with the body
@@ -130,6 +131,9 @@ wait_for_log 'HTTP listening on http://0.0.0.0:8080/mcp' \
 ok "bound 0.0.0.0:8080"
 wait_for_log 'write=off' 1 || fail "writes are not off by default"
 ok "read-only by default"
+wait_for_log 'LOG IN AGAIN: There is no Amazon login yet' 15 \
+  || fail "the login watch did not report the missing login"
+ok "login watch reports the missing login"
 
 code="$(mcp_post "$ROUTE_HOST" "$INIT")"
 [ "$code" = "200" ] || fail "initialize returned $code (want 200) for Host: ${ROUTE_HOST}"
