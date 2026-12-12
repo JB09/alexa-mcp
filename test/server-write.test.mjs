@@ -45,6 +45,17 @@ async function withClient(era, fn) {
   }
 }
 
+for (const era of Object.keys(ERAS)) {
+  test(`${era}: the server sends its instructions and alexa_get_guide returns the guide`, async () => {
+    await withClient(era, async (c) => {
+      assert.match(c.getInstructions() ?? "", /alexa_get_guide/);
+      const res = await c.callTool({ name: "alexa_get_guide", arguments: {} });
+      assert.ok(!res.isError, JSON.stringify(res));
+      assert.ok(res.content[0].text.startsWith("# Alexa routines for Home Assistant"));
+    });
+  });
+}
+
 const listTools = (era) =>
   withClient(era, async (c) => Object.fromEntries((await c.listTools()).tools.map((t) => [t.name, t])));
 

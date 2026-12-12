@@ -42,7 +42,10 @@ and speaks the result on the Echo that was asked.
 
 [docs/home-assistant-routines.md](./docs/home-assistant-routines.md) has the details: answering on
 the Echo that was asked, telling phrases apart in one script, measured timings, and testing from an
-MCP client.
+MCP client. Claude gets it from the server itself: when a client connects, the server sends a short
+version of these rules (MCP `instructions`) with a pointer to the read-only `alexa_get_guide` tool,
+which returns the whole guide. The guide is only loaded when Claude asks for it, so it costs nothing
+in conversations that don't build routines.
 
 The assistant does the Alexa side with this server. It checks new phrases for conflicts, previews
 each write with `dryRun`, creates and updates the routines, and runs them to test. The same server
@@ -272,6 +275,7 @@ opt-in label) or `docker compose pull && docker compose up -d`.
 | Tool | Purpose | Writes |
 |---|---|---|
 | `alexa_list_devices` | Registered Echos / apps / Fire TVs | no |
+| `alexa_get_guide` | The routines guide ([docs/home-assistant-routines.md](./docs/home-assistant-routines.md)), for building routines that run or answer from Home Assistant scripts. No Amazon call | no |
 | `alexa_list_routines` | All routines: id, name, status, `phrases` (every voice phrase), raw triggers | no |
 | `alexa_get_routine` | One routine as raw JSON (incl. action sequence) | no |
 | `alexa_list_scenes` | Smart-home entities with name, `type` and id. `type` is Amazon's category: `SCENE`, `GROUP`, `APPLIANCE` (one device) or `VIRTUALGROUP` (Amazon's automatic groups such as "Lights"). `type: "SCENE"` lists only scenes | no |

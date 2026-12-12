@@ -4,7 +4,8 @@ A routine can run a Home Assistant script and even speak an answer from it, but 
 decides how reliably. This page covers the pattern that works, how to answer on the Echo that was
 asked, how one script can tell several phrases apart, and how to test it all from an MCP client.
 Measurements are from one household on 2026-12-12, with Alexa Media Player v5.24.1; Amazon's
-behavior can change.
+behavior can change. The server serves this page to Claude through the read-only `alexa_get_guide`
+tool, so edits here reach Claude with the next image.
 
 ## The basic pattern
 

@@ -35,6 +35,7 @@ import {
   pickDefaultEcho,
 } from "./util.js";
 import { run } from "./run.js";
+import { readGuide, SERVER_INSTRUCTIONS } from "./guide.js";
 
 const ALLOW_WRITE = process.env.ALEXA_MCP_ALLOW_WRITE === "1";
 
@@ -92,6 +93,8 @@ if (!Number.isSafeInteger(TOOLS_LIST_TTL_MS) || TOOLS_LIST_TTL_MS < 0) {
 }
 const SERVER_OPTIONS = {
   cacheHints: { "tools/list": { ttlMs: TOOLS_LIST_TTL_MS, cacheScope: "public" as const } },
+  // The routine pattern in brief, and a pointer to alexa_get_guide (guide.ts).
+  instructions: SERVER_INSTRUCTIONS,
 };
 
 /** A new McpServer with every tool registered (write tools only if enabled). */
@@ -104,6 +107,26 @@ export function createServer(): McpServer {
 export { ALLOW_WRITE };
 
 // -- Read tools -------------------------------------------------------------
+server.registerTool(
+  "alexa_get_guide",
+  {
+    title: "Read the routines guide",
+    description:
+      "Read-only, no Amazon call. The guide to Alexa routines that run or answer from Home " +
+      "Assistant scripts: exposing a script as a scene, the \"turn on <scene>\" routine, speaking " +
+      "an answer on the Echo that was asked, telling phrases apart in one script, measured " +
+      "timings, and testing from an MCP client. Read it before creating or changing such routines.",
+    inputSchema: z.object({}),
+  },
+  async () => {
+    try {
+      return { content: [{ type: "text" as const, text: await readGuide() }] };
+    } catch (e: any) {
+      return fail(`The routines guide is not available in this build: ${e?.message ?? e}`);
+    }
+  },
+);
+
 server.registerTool(
   "alexa_list_devices",
   {
