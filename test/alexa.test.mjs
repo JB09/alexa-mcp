@@ -1,6 +1,22 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { defaultConfig, registrationName, needsRelogin, stopClient } from "../dist/alexa.js";
+import { createRequire } from "node:module";
+
+test("the login library strips Amazon's upgrade-insecure-requests (alexa-cookie2 >= 5.0.7)", () => {
+  // Amazon's sign-in page sends `Content-Security-Policy: upgrade-insecure-requests`.
+  // The login proxy is plain HTTP, so with alexa-cookie2 <= 5.0.6 the browser
+  // switches to https://<host>:3456 when the email is submitted and the login dies
+  // ("can't establish a secure connection"). 5.0.7 removes that directive.
+  // Resolve it the way alexa-remote2 does, so this checks the copy actually used.
+  const fromRemote = createRequire(createRequire(import.meta.url).resolve("alexa-remote2"));
+  const { version } = fromRemote("alexa-cookie2/package.json");
+  const [major, minor, patch] = version.split(".").map(Number);
+  assert.ok(
+    major > 5 || (major === 5 && (minor > 0 || patch >= 7)),
+    `alexa-cookie2 ${version} lets Amazon's CSP break the login; need >= 5.0.7`,
+  );
+});
 
 test("proxy login page language comes from ALEXA_MCP_PROXY_LANGUAGE, default en_US", () => {
   const saved = process.env.ALEXA_MCP_PROXY_LANGUAGE;
