@@ -31,6 +31,9 @@ services:
       ALEXA_MCP_ACCEPT_LANGUAGE: ${ALEXA_MCP_ACCEPT_LANGUAGE:-en-US}
       ALEXA_MCP_MARKETPLACE_ID: ${ALEXA_MCP_MARKETPLACE_ID:-ATVPDKIKX0DER}
       ALEXA_MCP_TIMEZONE: ${ALEXA_MCP_TIMEZONE:-America/New_York}
+      # Echo (name or serial) that runs routine text commands when an action
+      # names none. Empty = the first online Echo.
+      ALEXA_MCP_DEFAULT_DEVICE: ${ALEXA_MCP_DEFAULT_DEVICE:-}
       # If a stored token ever stops refreshing, the library may start its login
       # proxy; keep that on loopback here (the one-time login runs separately).
       ALEXA_MCP_PROXY_BIND: 127.0.0.1

@@ -98,3 +98,54 @@ export function redactingLogger(log: (msg: string) => void): (msg: string) => vo
     if (!isSensitiveLogLine(msg)) log(msg);
   };
 }
+
+/**
+ * Device families that run a routine's text command: Echo speakers (ECHO) and
+ * Echo screens such as the Echo Show (KNIGHT, ROOK). The Alexa app (VOX),
+ * multi-room groups (WHA), tablets and Fire TVs are left out.
+ */
+const ECHO_FAMILIES = new Set(["ECHO", "KNIGHT", "ROOK"]);
+
+/** Compares device names as a person types them: case, spacing and curly apostrophes don't matter. */
+export function sameDeviceName(a: unknown, b: unknown): boolean {
+  const norm = (s: unknown) =>
+    String(s ?? "").replace(/[\u2018\u2019]/g, "'").trim().replace(/\s+/g, " ").toLowerCase();
+  return norm(a) !== "" && norm(a) === norm(b);
+}
+
+/**
+ * One device from getDevices' list, by serial number or by name as
+ * alexa_list_devices shows it. Throws when no device or several match.
+ */
+export function findDevice(devices: readonly any[], nameOrSerial: string): any {
+  const bySerial = devices.filter((d) => d?.serialNumber === nameOrSerial);
+  const hits = bySerial.length ? bySerial : devices.filter((d) => sameDeviceName(d?.accountName, nameOrSerial));
+  if (hits.length === 1) return hits[0];
+  if (!hits.length) {
+    throw new Error(`No Alexa device is named "${nameOrSerial}" or has that serial number (see alexa_list_devices).`);
+  }
+  const serials = hits.map((d) => d?.serialNumber).join(", ");
+  throw new Error(`${hits.length} Alexa devices are named "${nameOrSerial}" (serials ${serials}); give a serial number.`);
+}
+
+/**
+ * The Echo a text command runs on, and a routine is triggered on, when none is
+ * named: the configured device if one is set (an unknown name throws), else
+ * the first Echo that is online, else the first Echo, else the first device.
+ */
+export function pickDefaultEcho(devices: readonly any[], configured?: string): any | undefined {
+  if (configured) {
+    try {
+      return findDevice(devices, configured);
+    } catch (e: any) {
+      throw new Error(`ALEXA_MCP_DEFAULT_DEVICE: ${e.message}`);
+    }
+  }
+  const isEcho = (d: any) => ECHO_FAMILIES.has(d?.deviceFamily);
+  return devices.find((d) => isEcho(d) && d.online === true) ?? devices.find(isEcho) ?? devices[0];
+}
+
+/** ALEXA_MCP_DEFAULT_DEVICE, or undefined when unset or empty (as compose passes it). */
+export function configuredDefaultDevice(value: string | undefined = process.env.ALEXA_MCP_DEFAULT_DEVICE): string | undefined {
+  return value?.trim() || undefined;
+}
