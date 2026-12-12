@@ -10,11 +10,11 @@ import { dirname, resolve } from "node:path";
  * `formerRegistrationData`, no matter how its inner fields change across
  * library versions.
  *
- * The file lives under .auth/ and is git-ignored (it contains a long-lived
- * token — treat it like a password).
+ * In the image it is /data/alexa.json on the alexa-mcp-data volume (it holds a
+ * long-lived token — treat it, and backups of the volume, like a password).
  */
 
-export const AUTH_PATH = resolve(process.env.ALEXA_MCP_AUTH_PATH ?? ".auth/alexa.json");
+export const AUTH_PATH = resolve(process.env.ALEXA_MCP_AUTH_PATH || "/data/alexa.json");
 
 export type CookieData = Record<string, unknown>;
 
@@ -26,7 +26,7 @@ export function loadAuth(path: string = AUTH_PATH): CookieData | undefined {
     return JSON.parse(raw) as CookieData;
   } catch (err) {
     // Name only: a JSON.parse message quotes part of the file (the token).
-    console.error(`[store] Could not read ${path} (${(err as Error).name}); log in again with \`npm run auth\`.`);
+    console.error(`[store] Could not read ${path} (${(err as Error).name}); log in again with the alexa-mcp-auth container.`);
     return undefined;
   }
 }

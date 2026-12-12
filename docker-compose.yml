@@ -13,9 +13,8 @@ services:
     container_name: ${CONTAINER_NAME:-alexa-mcp}
     restart: unless-stopped
     # Each variable is set explicitly so exactly what the app receives is visible
-    # here. Defaults match the code and the README's US account settings.
+    # here. The region defaults are a US account, the same as the code's own.
     environment:
-      ALEXA_MCP_TRANSPORT: http
       PORT: "8080"
       BIND: 0.0.0.0
       ALEXA_MCP_AUTH_PATH: /data/alexa.json

@@ -127,18 +127,40 @@ test("routine writes declare a UTF-8 JSON body", async () => {
   }
 });
 
-test("locale and schedule timezone default to the env configuration", async () => {
-  const keys = ["ALEXA_MCP_ACCEPT_LANGUAGE", "ALEXA_MCP_TIMEZONE"];
-  const saved = keys.map((k) => process.env[k]);
-  process.env.ALEXA_MCP_ACCEPT_LANGUAGE = "en-US";
-  process.env.ALEXA_MCP_TIMEZONE = "America/New_York";
+const REGION_KEYS = ["ALEXA_MCP_ACCEPT_LANGUAGE", "ALEXA_MCP_TIMEZONE", "ALEXA_MCP_MARKETPLACE_ID"];
+async function withRegionEnv(values, fn) {
+  const saved = REGION_KEYS.map((k) => process.env[k]);
+  REGION_KEYS.forEach((k) => (values[k] === undefined ? delete process.env[k] : (process.env[k] = values[k])));
   try {
-    const c = await accountContext(fakeAlexa({}));
-    assert.equal(c.locale, "en-US");
-    const p = JSON.parse(buildTrigger({ kind: "schedule", time: "07:00" }, c).payload);
-    assert.equal(p.schedule.timeZoneId, "America/New_York");
+    await fn();
   } finally {
-    keys.forEach((k, i) => (saved[i] === undefined ? delete process.env[k] : (process.env[k] = saved[i])));
+    REGION_KEYS.forEach((k, i) => (saved[i] === undefined ? delete process.env[k] : (process.env[k] = saved[i])));
+  }
+}
+
+test("locale, marketplace and schedule timezone follow the env configuration", async () => {
+  await withRegionEnv(
+    { ALEXA_MCP_ACCEPT_LANGUAGE: "en-GB", ALEXA_MCP_TIMEZONE: "Europe/London", ALEXA_MCP_MARKETPLACE_ID: "A1F83G8C2ARO7P" },
+    async () => {
+      const c = await accountContext(fakeAlexa({}));
+      assert.equal(c.locale, "en-GB");
+      assert.equal(c.marketplaceId, "A1F83G8C2ARO7P");
+      const p = JSON.parse(buildTrigger({ kind: "schedule", time: "07:00" }, c).payload);
+      assert.equal(p.schedule.timeZoneId, "Europe/London");
+    },
+  );
+});
+
+test("unset or empty (as compose passes it) region settings default to a US account", async () => {
+  for (const value of [undefined, ""]) {
+    const env = Object.fromEntries(REGION_KEYS.map((k) => [k, value]));
+    await withRegionEnv(env, async () => {
+      const c = await accountContext(fakeAlexa({}));
+      assert.equal(c.locale, "en-US");
+      assert.equal(c.marketplaceId, "ATVPDKIKX0DER");
+      const p = JSON.parse(buildTrigger({ kind: "schedule", time: "07:00" }, c).payload);
+      assert.equal(p.schedule.timeZoneId, "America/New_York");
+    });
   }
 });
 
@@ -348,5 +370,5 @@ test("routine locale is the first tag of ALEXA_MCP_ACCEPT_LANGUAGE, even a weigh
   assert.equal(routineLocale("en-US,en;q=0.9"), "en-US");
   assert.equal(routineLocale("en-US"), "en-US");
   assert.equal(routineLocale(" fr-FR ;q=1"), "fr-FR");
-  assert.equal(routineLocale(""), "de-DE");
+  assert.equal(routineLocale(""), "en-US");
 });

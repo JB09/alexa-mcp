@@ -94,14 +94,14 @@ async function withBackoff<T>(fn: () => Promise<T>, retries = 3, baseMs = 500): 
  * a trigger's or action's `locale` must be its first tag alone.
  */
 export function routineLocale(value: string | undefined = process.env.ALEXA_MCP_ACCEPT_LANGUAGE): string {
-  return (value ?? "").split(/[,;]/)[0].trim() || "de-DE";
+  return (value ?? "").split(/[,;]/)[0].trim() || "en-US";
 }
 
 /** Resolves customerId / marketplace / a usable Echo from the account. */
 export async function accountContext(
   alexa: AlexaRemote,
   locale = routineLocale(),
-  marketplaceId = process.env.ALEXA_MCP_MARKETPLACE_ID ?? "A1PA6795UKMFR9",
+  marketplaceId = process.env.ALEXA_MCP_MARKETPLACE_ID || "ATVPDKIKX0DER", // amazon.com
 ): Promise<AccountContext> {
   const res: any = await call((cb) => alexa.getDevices(cb));
   const devices = res?.devices ?? [];
@@ -184,7 +184,7 @@ export interface ScheduleTrigger {
   kind: "schedule";
   time: string;          // "HH:MM"
   days?: string[];       // ["MO","TU",…]; omitted = daily
-  timeZoneId?: string;   // e.g. "Europe/Berlin"
+  timeZoneId?: string;   // e.g. "America/Chicago"; default ALEXA_MCP_TIMEZONE or America/New_York
 }
 export type TriggerSpec = UtteranceTrigger | ScheduleTrigger;
 
@@ -215,7 +215,7 @@ export function buildTrigger(spec: TriggerSpec, ctx: AccountContext): any {
   const days = spec.days?.length ? spec.days : ["SU", "MO", "TU", "WE", "TH", "FR", "SA"];
   const recurrence = `RRULE:FREQ=WEEKLY;INTERVAL=1;BYDAY=${days.join(",")}`;
   const payload = {
-    schedule: { "@type": "RRULE", triggerTime, triggerTimes: [], timeZoneId: spec.timeZoneId ?? process.env.ALEXA_MCP_TIMEZONE ?? "Europe/Berlin", recurrence },
+    schedule: { "@type": "RRULE", triggerTime, triggerTimes: [], timeZoneId: spec.timeZoneId || process.env.ALEXA_MCP_TIMEZONE || "America/New_York", recurrence },
     customer: { "@id": ctx.customerId, "@type": "ac:Person" },
   };
   return { "@type": T_JAVA, id: null, skillId: "amzn1.ask.1p.routines.schedule", type: "AbsoluteTimeSchedule", payload: JSON.stringify(payload) };

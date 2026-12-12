@@ -1,33 +1,23 @@
 /**
- * Interactive login flow.  Run:  npm run auth
+ * One-time Amazon login, run by the compose `alexa-mcp-auth` service:
  *
- * Starts the local proxy, shows the URL, and waits for the login. After a
- * successful login a smoke test (device list) runs and the token is stored in
- * .auth/alexa.json.
+ *   ALEXA_MCP_PROXY_IP=<NUC LAN IP> docker compose run --rm --service-ports alexa-mcp-auth
+ *
+ * Starts the login proxy, shows the URL, and waits for the login. After a
+ * successful login a smoke test (device list) runs and the token is stored on
+ * the alexa-mcp-data volume, where the running server picks it up.
  */
-import { networkInterfaces } from "node:os";
 import { defaultConfig, initAlexa } from "./alexa.js";
 import { AUTH_PATH, hasAuth } from "./store.js";
-
-function allLanIps(): string[] {
-  const out: string[] = [];
-  for (const addrs of Object.values(networkInterfaces())) {
-    for (const a of addrs ?? []) {
-      if (a.family === "IPv4" && !a.internal) out.push(a.address);
-    }
-  }
-  return out;
-}
 
 async function main() {
   const cfg = defaultConfig();
   cfg.logger = (msg: string) => console.error(`  ... ${msg}`);
 
   // The URL we print MUST use proxyOwnIp — alexa-cookie2 builds its redirect
-  // URLs with it, and proxyOwnIp must byte-match the browser URL. Default
-  // 127.0.0.1 = log in on THIS machine.
+  // URLs with it, and proxyOwnIp must byte-match the browser URL. Compose
+  // passes ALEXA_MCP_PROXY_IP (the NUC's LAN IP) through, or "" when unset.
   const displayIp = cfg.proxyOwnIp;
-  const lanIps = allLanIps();
 
   const alreadyAuthed = hasAuth();
 
@@ -37,7 +27,7 @@ async function main() {
   // the library falls back to that same login page.
   if (!displayIp) {
     console.error(
-      "ALEXA_MCP_PROXY_IP is empty. Set it to the LAN IP of the machine running the login " +
+      "ALEXA_MCP_PROXY_IP is empty. Set it to the NUC's LAN IP " +
         "(the browser URL must be exactly http://<that IP>:" + cfg.proxyPort + "/), e.g.\n" +
         "  ALEXA_MCP_PROXY_IP=192.168.1.10 docker compose run --rm --service-ports alexa-mcp-auth",
     );
@@ -55,7 +45,7 @@ async function main() {
   } else {
     console.error(" No token present -> proxy login.");
     console.error("");
-    console.error(" 1. Open in your browser (ideally on THIS machine):");
+    console.error(" 1. Open this in a browser on your network (not on a device with the Alexa app):");
     console.error("");
     console.error(`       http://${displayIp}:${cfg.proxyPort}/`);
     console.error("");
@@ -64,12 +54,6 @@ async function main() {
     console.error("    the session cookie + refreshToken afterwards.");
     console.error(` 4. Amazon then lists this login as "<your first name>'s ${cfg.deviceAppName}"`);
     console.error("    under Manage Your Content and Devices. Remove it there to sign out.");
-    if (displayIp === "127.0.0.1" && lanIps.length) {
-      console.error("");
-      console.error(" Logging in from ANOTHER device? proxyOwnIp must match the browser");
-      console.error(" URL — start it like this instead:");
-      console.error(`   ALEXA_MCP_PROXY_IP=${lanIps[0]} npm run auth`);
-    }
     console.error("");
     console.error(" Waiting for login ... (abort with Ctrl+C)");
   }
@@ -103,8 +87,8 @@ async function main() {
   });
 
   console.error("");
-  console.error("Done. Start the server (npm start) or wire it up as an MCP. A server that is");
-  console.error("already running switches to the new login by itself; no restart needed.");
+  console.error("Done. Start the server with `docker compose up -d` if it is not running yet;");
+  console.error("a running server switches to the new login by itself, no restart needed.");
   process.exit(0);
 }
 

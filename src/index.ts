@@ -1,14 +1,13 @@
-#!/usr/bin/env node
 /**
- * alexa-mcp — MCP server (stdio by default, or stateless HTTP; see run.ts).
+ * alexa-mcp — MCP server over stateless HTTP (see run.ts), run from the Docker image.
  *
  * Read-only by default. Destructive tools (trigger/delete) are only registered
  * when ALEXA_MCP_ALLOW_WRITE=1. The server NEVER starts a proxy login; if the
- * token is missing, the tools return a clear hint to run `npm run auth`.
+ * token is missing, the tools say how to log in with the alexa-mcp-auth container.
  *
  * `createServer()` returns a fresh McpServer with every tool registered. It is
- * the server factory the MCP SDK (2.x) asks for: stdio uses one for the life of
- * the connection; the stateless HTTP handler builds one per request. The Alexa
+ * the server factory the MCP SDK (2.x) asks for: the stateless HTTP handler
+ * builds one per request. The Alexa
  * client below is a module-level singleton, so every one of those servers
  * shares ONE long-lived alexa-remote2 session and its token refresh timer.
  */
@@ -1160,13 +1159,13 @@ if (ALLOW_WRITE) {
 }
 
 const RELOGIN_STEPS =
-  "Log in again (one time): run `npm run auth` in the alexa-mcp directory (Docker, on the NUC: " +
+  "Log in (one time): on the NUC run " +
   "`ALEXA_MCP_PROXY_IP=<NUC LAN IP> docker compose run --rm --service-ports alexa-mcp-auth`, then open " +
-  "http://<NUC LAN IP>:3456/ in a browser on your network). No restart needed afterwards.";
+  "http://<NUC LAN IP>:3456/ in a browser on your network (not one with the Alexa app). No restart needed afterwards.";
 
 function hint(e: any): string {
   const msg = e?.message ?? String(e);
-  if (/\.auth\/alexa\.json/.test(msg) || needsRelogin(msg)) {
+  if (needsRelogin(msg)) {
     // Drop the dead client so the next call reads the token file again: a
     // re-login in the login container then works without a restart.
     resetAlexa();
@@ -1183,7 +1182,7 @@ function hint(e: any): string {
   return msg;
 }
 
-// Start only when run as a program (node dist/index.js, the `alexa-mcp` bin);
+// Start only when run as a program (the image runs `node dist/index.js`);
 // importing this module (tests) just gets createServer().
 // Node keeps argv[1] as typed, so `node dist/index` (no extension) is checked too.
 const isEntrypoint = (() => {
