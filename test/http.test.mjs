@@ -186,6 +186,21 @@ test("allowlist matching is literal, case-insensitive, and name:* allows any por
   assert.deepEqual(parseList(" a, ,b ,"), ["a", "b"]);
 });
 
+test("guard: MCP_ALLOWED_ORIGINS works on its own, without a host list", async () => {
+  const { app, port } = await listen({ allowedOrigins: ["https://alexa-mcp.example.com"] });
+  try {
+    const evil = await send(port, { headers: { ...MCP_HEADERS, Origin: "https://evil.example" }, body: INIT });
+    assert.equal(evil.status, 403);
+    const good = await send(port, { headers: { ...MCP_HEADERS, Origin: "https://alexa-mcp.example.com" }, body: INIT });
+    assert.equal(good.status, 200);
+    // No Origin (server-to-server clients) passes; any Host passes (no host list).
+    const none = await send(port, { headers: { ...MCP_HEADERS, Host: "anything:1" }, body: INIT });
+    assert.equal(none.status, 200);
+  } finally {
+    await close(app);
+  }
+});
+
 test("guard: allowed Host 200, foreign Host 421, bad Origin 403, /healthz stays open", async () => {
   const { app, port } = await listen({ allowedHosts: ["alexa-mcp:8080"] });
   try {

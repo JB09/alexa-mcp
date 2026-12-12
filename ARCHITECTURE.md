@@ -43,7 +43,9 @@ Non-obvious behaviors verified in the source:
    "<first name>'s <deviceAppName>"; alexa-cookie2's default is `ioBroker Alexa2`. We pass
    `ALEXA_MCP_DEVICE_NAME` (default `alexa-mcp`) for a new login, but the name stored in the
    token's `deviceAppName` once one exists (`registrationName()`), because the refresh calls
-   send it as `app_name` and should match the registration.
+   send it as `app_name` and should match the registration. A re-login that starts from a
+   refused token keeps it too, as alexa-cookie2 registers the stored `deviceSerial` again
+   (whether Amazon then shows one entry or two is not verified).
 
 ### Staying logged in
 
@@ -71,6 +73,26 @@ refresh (Amazon unreachable included) by falling back to the proxy login, a re-l
 only if `https://api.amazon.com/` answers at all and the error is still there on a second check
 10 minutes later; a missing token file alerts at once.
 
+The shared client also survives a reset that lands while it is still logging in: the stale
+client is stopped when it becomes ready and its callers get the fresh one (`createClientCache`).
+
+### Compared with Home Assistant's Alexa Media Player (alexapy 1.40.1)
+
+Checked against alexapy's source, December 2026. Same device login and the same token calls:
+`/auth/register` with device type `A2IVLV5VM2W81` and the name "<first name>'s <app name>"
+(AMP's is `Alexa Media Player`), `/auth/token` with `source_token_type=refresh_token`, and
+`/ap/exchangetoken/cookies`. Differences:
+
+| | Alexa Media Player | alexa-mcp |
+|---|---|---|
+| Refresh | Access token when it expires (about hourly while in use) | Every 4 days, and at start if the token is over 24 h old |
+| Login check | `/api/users/me`, then `/api/bootstrap`, matched to the account | `/api/customer-status` (alexa-remote2's own check) |
+| Refused refresh | Retries later; with stored email, password and TOTP key, logs in again unattended; otherwise HA's re-auth flow | Token file kept and retried on the next call; alert after the outage check and a 10 min re-check |
+| Credentials stored | Email, password, TOTP key | Only the registration (refresh token, cookies) |
+
+AMP's frequent re-logins of February 2025 came from alexapy deleting its cookies when a poll
+got a login page back; nothing here deletes the token on an error.
+
 ### Token persistence
 
 The full `formerRegistrationData` object is persisted verbatim (field-agnostic) to
@@ -83,8 +105,11 @@ The full `formerRegistrationData` object is persisted verbatim (field-agnostic) 
 
 Persisting only the cookie string would register a **new device** on every login (device-list
 pollution + push lockouts), so the whole object is stored and reloaded as `cookie` /
-`formerRegistrationData`. The `'cookie'` event fires on first login and on every refresh; the
-server re-writes the file each time.
+`formerRegistrationData`. The `'cookie'` event fires on first login, on every refresh and on
+every start (the library re-announces the stored token). `saveAuth()` skips a write that would not
+change the file and otherwise writes a temp file and renames it, so a container stopped mid-write,
+or the server reading while the login container writes, never sees half a token. Nothing in the
+server or the libraries ever deletes the file.
 
 ## Endpoint reference
 

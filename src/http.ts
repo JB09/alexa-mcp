@@ -30,7 +30,7 @@ export interface HttpAppOptions {
   createServer: () => McpServer;
   /** Host allowlist for /mcp. Empty = guard off. `name:*` allows any port. */
   allowedHosts?: string[];
-  /** Origin allowlist; defaults to https://<each allowed host>. No Origin header always passes. */
+  /** Origin allowlist; defaults to https://<each allowed host>. Applies on its own too. No Origin header always passes. */
   allowedOrigins?: string[];
   /** Pomerium assertion check; defaults to allow-all. */
   identityGate?: (headers: IncomingMessage["headers"]) => Promise<IdentityCheck>;
@@ -105,6 +105,9 @@ export function createHttpApp(opts: HttpAppOptions): HttpApp {
         log(`[http] Rejected /mcp request: Invalid Host header ${JSON.stringify(host)} (421).`);
         return sendText(res, 421, "Invalid Host header");
       }
+    }
+    // Checked on its own: MCP_ALLOWED_ORIGINS alone (no host list) still applies.
+    if (allowedOrigins.length) {
       const origin = req.headers.origin;
       if (origin && !matchesAllowlist(origin, allowedOrigins)) {
         log(`[http] Rejected /mcp request: Invalid Origin header ${JSON.stringify(origin)} (403).`);

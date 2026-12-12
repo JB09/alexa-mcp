@@ -88,10 +88,19 @@ async function withBackoff<T>(fn: () => Promise<T>, retries = 3, baseMs = 500): 
   throw last;
 }
 
+/**
+ * The locale for routine payloads. ALEXA_MCP_ACCEPT_LANGUAGE doubles as the
+ * Accept-Language header, which may be a weighted list ("en-US,en;q=0.9"):
+ * a trigger's or action's `locale` must be its first tag alone.
+ */
+export function routineLocale(value: string | undefined = process.env.ALEXA_MCP_ACCEPT_LANGUAGE): string {
+  return (value ?? "").split(/[,;]/)[0].trim() || "de-DE";
+}
+
 /** Resolves customerId / marketplace / a usable Echo from the account. */
 export async function accountContext(
   alexa: AlexaRemote,
-  locale = process.env.ALEXA_MCP_ACCEPT_LANGUAGE ?? "de-DE",
+  locale = routineLocale(),
   marketplaceId = process.env.ALEXA_MCP_MARKETPLACE_ID ?? "A1PA6795UKMFR9",
 ): Promise<AccountContext> {
   const res: any = await call((cb) => alexa.getDevices(cb));
@@ -401,9 +410,12 @@ export async function setRoutineEnabled(
 export async function renameRoutine(
   alexa: AlexaRemote,
   automationId: string,
-  name: string,
+  rawName: string,
   dryRun = false,
 ): Promise<{ name?: string; dryRun?: boolean; current?: string; wouldSet?: string; body?: Record<string, unknown> }> {
+  // Sent trimmed, so Amazon storing it trimmed doesn't read as a failed rename.
+  const name = String(rawName).trim().replace(/\s+/g, " ");
+  if (!name) throw new Error("The new routine name is empty.");
   const r = await findRoutine(alexa, automationId);
   const body = await rebuildWriteBody(alexa, r, { name });
   if (dryRun) return { dryRun: true, current: r.name, wouldSet: name, body };
@@ -414,7 +426,9 @@ export async function renameRoutine(
 
   // Verify.
   const after = (await findRoutine(alexa, automationId)).name;
-  if (after !== name) throw new Error(`Rename not applied: routine is still named "${after}".`);
+  if (String(after ?? "").trim().replace(/\s+/g, " ") !== name) {
+    throw new Error(`Rename not applied: routine is still named "${after}".`);
+  }
   return { name: after };
 }
 

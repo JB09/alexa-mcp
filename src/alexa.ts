@@ -136,8 +136,13 @@ export function initAlexa(
   alexa.on("cookie", () => {
     const data = (alexa as unknown as { cookieData?: CookieData }).cookieData;
     if (data && typeof data === "object" && Object.keys(data).length > 0) {
-      saveAuth(data);
-      (cfg.logger ?? (() => {}))("[alexa] Token updated and persisted.");
+      try {
+        saveAuth(data);
+        (cfg.logger ?? (() => {}))("[alexa] Token updated and persisted.");
+      } catch (err) {
+        // Thrown inside the library's event; never let it take the client down.
+        (cfg.logger ?? console.error)(`[alexa] Could not save the token to ${AUTH_PATH} (${(err as Error).name}).`);
+      }
     }
   });
 
@@ -175,12 +180,14 @@ export function initAlexa(
         if (settled) {
           // Re-fired by the refresh timer: just log; the promise is long resolved.
           if (err && !interactive && isProxyPrompt(err)) {
-            // The refresh token was refused and the library fell back to a
-            // proxy login nobody can reach here. Close it; the next call
-            // fails with a re-login message (and the login watch alerts).
+            // The refresh failed (Amazon refused the token, or could not be
+            // reached: the library treats both alike) and the library fell
+            // back to a proxy login nobody can reach here. Close it. The next
+            // call starts over from the token file; the login watch tells a
+            // refused login from an outage before it alerts.
             (alexa as unknown as { stopProxyServer?: () => void }).stopProxyServer?.();
             (cfg.logger ?? console.error)(
-              "[alexa] refresh failed: Amazon no longer accepts the stored login - re-login needed.",
+              "[alexa] Cookie refresh failed: Amazon refused the stored login or could not be reached.",
             );
           } else if (err) {
             (cfg.logger ?? console.error)(`[alexa] refresh error: ${err.message}`);

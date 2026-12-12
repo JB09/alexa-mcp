@@ -663,6 +663,18 @@ if (ALLOW_WRITE) {
     return null;
   };
 
+  // Inputs buildTriggerSpec would otherwise drop without a word (and update
+  // would then keep the old trigger while reporting success).
+  const triggerProblem = (a: any): string | null => {
+    const phrasesGiven = a.triggerUtterance !== undefined || a.triggerUtterances !== undefined;
+    const phrases = normalizeUtterances(a.triggerUtterance, a.triggerUtterances);
+    if (phrasesGiven && !phrases.length) return "triggerUtterance(s) contain no words.";
+    if (phrases.length && a.triggerTime) return "Give voice phrases or triggerTime, not both.";
+    if ((a.triggerDays !== undefined || a.triggerTimeZone !== undefined) && !a.triggerTime)
+      return "triggerDays and triggerTimeZone need triggerTime too: a schedule is replaced as a whole.";
+    return null;
+  };
+
   server.registerTool(
     "alexa_create_routine",
     {
@@ -681,10 +693,12 @@ if (ALLOW_WRITE) {
       inputSchema: routineWriteShape,
     },
     async (a) => {
+      const problem = triggerProblem(a);
+      if (problem) return fail(problem);
+      const trigger = buildTriggerSpec(a);
+      if (!trigger) return fail("Provide triggerUtterances (or triggerUtterance) or triggerTime.");
       try {
         const alexa = await getAlexa();
-        const trigger = buildTriggerSpec(a);
-        if (!trigger) return fail("Provide triggerUtterances (or triggerUtterance) or triggerTime.");
         const res: any = await writeRoutine(alexa, {
           name: a.name,
           trigger,
@@ -722,6 +736,8 @@ if (ALLOW_WRITE) {
       }),
     },
     async (a) => {
+      const problem = triggerProblem(a);
+      if (problem) return fail(problem);
       try {
         const alexa = await getAlexa();
         const res: any = await updateRoutine(alexa, a.automationId, {
@@ -1143,16 +1159,25 @@ if (ALLOW_WRITE) {
   );
 }
 
+const RELOGIN_STEPS =
+  "Log in again (one time): run `npm run auth` in the alexa-mcp directory (Docker, on the NUC: " +
+  "`ALEXA_MCP_PROXY_IP=<NUC LAN IP> docker compose run --rm --service-ports alexa-mcp-auth`, then open " +
+  "http://<NUC LAN IP>:3456/ in a browser on your network). No restart needed afterwards.";
+
 function hint(e: any): string {
   const msg = e?.message ?? String(e);
   if (/\.auth\/alexa\.json/.test(msg) || needsRelogin(msg)) {
     // Drop the dead client so the next call reads the token file again: a
     // re-login in the login container then works without a restart.
     resetAlexa();
+    if (/No Alexa auth found/i.test(msg)) {
+      return `${msg}\n-> There is no Amazon login yet. ${RELOGIN_STEPS}`;
+    }
+    // alexa-remote2 reports an unreachable Amazon the same way as a refused
+    // login, so don't send anyone to log in over a network blip.
     return (
-      `${msg}\n-> The Amazon login is missing or no longer accepted. Log in again (one time): ` +
-      `run \`npm run auth\` in the alexa-mcp directory ` +
-      `(Docker: \`docker compose run --rm --service-ports alexa-mcp-auth\`).`
+      `${msg}\n-> Amazon refused the stored login, or could not be reached. Try again in a ` +
+      `minute (the next call reads the token file afresh). If it keeps failing: ${RELOGIN_STEPS}`
     );
   }
   return msg;
@@ -1160,11 +1185,17 @@ function hint(e: any): string {
 
 // Start only when run as a program (node dist/index.js, the `alexa-mcp` bin);
 // importing this module (tests) just gets createServer().
+// Node keeps argv[1] as typed, so `node dist/index` (no extension) is checked too.
 const isEntrypoint = (() => {
-  try {
-    return realpathSync(process.argv[1] ?? "") === realpathSync(fileURLToPath(import.meta.url));
-  } catch {
-    return false;
+  const self = realpathSync(fileURLToPath(import.meta.url));
+  const arg = process.argv[1] ?? "";
+  for (const candidate of [arg, `${arg}.js`]) {
+    try {
+      if (realpathSync(candidate) === self) return true;
+    } catch {
+      // not this one
+    }
   }
+  return false;
 })();
 if (isEntrypoint) await run(createServer, ALLOW_WRITE);

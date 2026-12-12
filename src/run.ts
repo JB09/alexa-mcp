@@ -75,6 +75,9 @@ export async function run(createServer: () => McpServer, allowWrite: boolean): P
       process.exit(1);
     }
 
+    if (allowedOrigins.length) {
+      log(`[alexa-mcp] Origin check enabled — allowed origins: ${allowedOrigins.join(", ")}`);
+    }
     if (allowedHosts.length) {
       log(`[alexa-mcp] DNS-rebinding guard enabled — allowed hosts: ${allowedHosts.join(", ")}`);
     } else {

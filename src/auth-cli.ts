@@ -31,9 +31,11 @@ async function main() {
 
   const alreadyAuthed = hasAuth();
 
-  // Set but empty (the compose login service without ALEXA_MCP_PROXY_IP):
-  // alexa-cookie2 would silently disable its proxy and the login would hang.
-  if (!alreadyAuthed && !displayIp) {
+  // Set but empty (the compose login service without ALEXA_MCP_PROXY_IP): the
+  // login page would point at "http://:3456/" and never finish. Checked even
+  // when a token exists: a re-login starts from the old, refused token, and
+  // the library falls back to that same login page.
+  if (!displayIp) {
     console.error(
       "ALEXA_MCP_PROXY_IP is empty. Set it to the LAN IP of the machine running the login " +
         "(the browser URL must be exactly http://<that IP>:" + cfg.proxyPort + "/), e.g.\n" +
@@ -47,8 +49,9 @@ async function main() {
   console.error(" alexa-mcp - login against " + cfg.amazonPage);
   console.error("===============================================================");
   if (alreadyAuthed) {
-    console.error(` A token already exists (${AUTH_PATH}).`);
-    console.error(" It will be loaded; a re-login is only needed once it expires.");
+    console.error(` A token already exists (${AUTH_PATH}); trying it first.`);
+    console.error(" If Amazon no longer accepts it, a login URL is printed below:");
+    console.error(` open it (http://${displayIp}:${cfg.proxyPort}/) and sign in again.`);
   } else {
     console.error(" No token present -> proxy login.");
     console.error("");
@@ -100,7 +103,8 @@ async function main() {
   });
 
   console.error("");
-  console.error("Done. You can now start the server (npm start) or wire it up as an MCP.");
+  console.error("Done. Start the server (npm start) or wire it up as an MCP. A server that is");
+  console.error("already running switches to the new login by itself; no restart needed.");
   process.exit(0);
 }
 

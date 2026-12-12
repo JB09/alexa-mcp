@@ -12,6 +12,7 @@ import {
   setRoutineEnabled,
   normalizeUtterances,
   routinePhrases,
+  routineLocale,
 } from "../dist/routines.js";
 
 const ctx = { customerId: "CUST1", marketplaceId: "MKT1", locale: "de-DE" };
@@ -189,6 +190,13 @@ test("renameRoutine dryRun keeps every utterance, the actions and the status", a
   assert.equal(JSON.parse(res.body.sequenceJson).startNode.operationPayload.text, "what time is it");
 });
 
+test("renameRoutine sends a trimmed name, so Amazon trimming it is not a failed rename", async () => {
+  const alexa = fakeAlexaWithRoutine(storedRoutine());
+  const res = await renameRoutine(alexa, "amzn1.alexa.automation.r1", "  Movie   night ");
+  assert.equal(res.name, "Movie night");
+  await assert.rejects(renameRoutine(alexa, "amzn1.alexa.automation.r1", "   "), { message: /empty/ });
+});
+
 test("renameRoutine PUTs the new name and verifies it", async () => {
   const routine = storedRoutine();
   const alexa = fakeAlexaWithRoutine(routine);
@@ -334,4 +342,11 @@ test("setRoutineEnabled dryRun reports current and requested status without writ
   const res = await setRoutineEnabled(alexa, "amzn1.alexa.automation.r1", true, true);
   assert.deepEqual(res, { dryRun: true, current: "DISABLED", wouldSet: "ENABLED" });
   assert.ok(!alexa.calls.some((c) => c.flags?.method === "PUT"));
+});
+
+test("routine locale is the first tag of ALEXA_MCP_ACCEPT_LANGUAGE, even a weighted list", () => {
+  assert.equal(routineLocale("en-US,en;q=0.9"), "en-US");
+  assert.equal(routineLocale("en-US"), "en-US");
+  assert.equal(routineLocale(" fr-FR ;q=1"), "fr-FR");
+  assert.equal(routineLocale(""), "de-DE");
 });

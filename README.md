@@ -67,8 +67,9 @@ npm run smoke       # lists devices, routines, scenes (read-only)
 4. A smoke test (device list) runs. Done.
 
 Amazon lists the login as a device named "&lt;your first name&gt;'s alexa-mcp" under *Manage Your
-Content and Devices* (set `ALEXA_MCP_DEVICE_NAME` before logging in to change it). A token keeps
-the name it was registered with; the setting only affects the next login.
+Content and Devices* (set `ALEXA_MCP_DEVICE_NAME` before the first login to change it). The login
+keeps that name for good, also when you log in again after Amazon refuses it (a re-login registers
+the same device again). To rename it later, delete the token file and log in from scratch.
 
 **How long it lasts.** Unlike Home Assistant's Alexa Media Player, this server never stores your
 password or 2-step verification key, so it cannot redo the full login on its own. It does not need
@@ -362,14 +363,14 @@ These are already the defaults in `docker-compose.yml` and `.env.example`.
 | `ALEXA_MCP_REFRESH_MS` | `345600000` (4 d) | Token refresh interval |
 | `ALEXA_MCP_LOGIN_CHECK_MS` | `3600000` (1 h) | HTTP mode: how often to check that Amazon still accepts the login. `0` = off |
 | `ALEXA_MCP_ALERT_WEBHOOK` | – | HTTP mode: URL that gets a JSON POST when a re-login is needed and when the login works again (e.g. a Home Assistant webhook). Never logged |
-| `ALEXA_MCP_DEVICE_NAME` | `alexa-mcp` | Name of the device the login registers; Amazon shows "&lt;first name&gt;'s &lt;name&gt;". Applies to the next login |
+| `ALEXA_MCP_DEVICE_NAME` | `alexa-mcp` | Name of the device the login registers; Amazon shows "&lt;first name&gt;'s &lt;name&gt;". Applies to a login from scratch (no token file) |
 | `ALEXA_MCP_ALLOW_WRITE` | – | `1` enables the destructive tools |
 | `ALEXA_MCP_AUTH_PATH` | `.auth/alexa.json` (image: `/data/alexa.json`) | Token file location |
 | `ALEXA_MCP_TRANSPORT` | `stdio` | `http` serves stateless Streamable HTTP at `/mcp` (image default) |
 | `TOOLS_LIST_TTL_MS` | `3600000` (1 h) | How long a 2026-07-28 client may cache `tools/list` (`cacheScope: public`: the list is the same for every caller). After switching `ALEXA_MCP_ALLOW_WRITE`, reconnect the client or it may show the old tool list until this runs out |
 | `PORT` / `BIND` | `8080` / `127.0.0.1` (image: `0.0.0.0`) | HTTP listen port / address |
 | `MCP_ALLOWED_HOSTS` | – (guard off) | Comma-separated `Host` allowlist for `/mcp` (421 otherwise). `name:*` = any port. Not your public hostname — see below |
-| `MCP_ALLOWED_ORIGINS` | `https://<each allowed host>` | `Origin` allowlist (403 otherwise); no `Origin` header always passes |
+| `MCP_ALLOWED_ORIGINS` | `https://<each allowed host>` | `Origin` allowlist (403 otherwise), applied even without `MCP_ALLOWED_HOSTS`; no `Origin` header always passes |
 | `REQUIRE_POMERIUM_IDENTITY` | `false` | Verify Pomerium's identity assertion on every `/mcp` request (401 otherwise) |
 | `POMERIUM_JWKS_URL` | – | Pomerium's JWKS, e.g. `https://<host>/.well-known/pomerium/jwks.json`. Required when the gate is on |
 | `POMERIUM_AUDIENCE` | – | Expected `aud` (the route host). Verified when set — strongly recommended |

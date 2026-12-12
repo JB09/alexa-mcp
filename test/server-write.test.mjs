@@ -89,3 +89,44 @@ for (const era of Object.keys(ERAS)) {
     });
   });
 }
+
+test("with no token a tool call says there is no login yet and gives the full re-login command", async () => {
+  await withClient("legacy", async (c) => {
+    const res = await c.callTool({ name: "alexa_list_devices", arguments: {} });
+    const text = res.content?.map((x) => x.text).join(" ");
+    assert.ok(res.isError);
+    assert.match(text, /There is no Amazon login yet/);
+    // The Docker login needs the NUC's LAN IP; a command without it would fail.
+    assert.match(text, /ALEXA_MCP_PROXY_IP=<NUC LAN IP> docker compose run --rm --service-ports alexa-mcp-auth/);
+    assert.doesNotMatch(text, /refused the stored login/);
+  });
+});
+
+test("routine writes refuse trigger fields they would otherwise drop, before any login", async () => {
+  await withClient("legacy", async (c) => {
+    const cases = [
+      [{ automationId: "a1", triggerDays: ["SA", "SU"] }, /need triggerTime/],
+      [{ automationId: "a1", triggerTimeZone: "America/New_York" }, /need triggerTime/],
+      [{ automationId: "a1", triggerUtterances: ["  "] }, /contain no words/],
+      [{ automationId: "a1", triggerUtterance: "movie time", triggerTime: "20:00" }, /not both/],
+    ];
+    for (const [args, expected] of cases) {
+      const res = await c.callTool({ name: "alexa_update_routine", arguments: { ...args, confirm: true } });
+      const text = res.content?.map((x) => x.text).join(" ");
+      assert.ok(res.isError, JSON.stringify(args));
+      assert.match(text, expected);
+      assert.doesNotMatch(text, /No Alexa auth found/, "refused before reaching the login");
+    }
+    const create = await c.callTool({
+      name: "alexa_create_routine",
+      arguments: {
+        name: "x",
+        triggerUtterances: [" "],
+        actions: [{ type: "Alexa.TextCommand", operationPayload: { text: "turn on x" } }],
+        confirm: true,
+      },
+    });
+    assert.ok(create.isError);
+    assert.match(create.content.map((x) => x.text).join(" "), /contain no words/);
+  });
+});
