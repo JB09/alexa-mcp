@@ -14,8 +14,8 @@ import { AUTH_PATH } from "./store.js";
 import { startLoginWatch, type LoginWatch } from "./watchdog.js";
 
 const RELOGIN_HINT =
-  "On the NUC run: ALEXA_MCP_PROXY_IP=<NUC LAN IP> docker compose run --rm --service-ports alexa-mcp-auth " +
-  "- then open http://<NUC LAN IP>:3456/ in a browser on your network (not one with the Alexa app). " +
+  "On the Docker host run: ALEXA_MCP_PROXY_IP=<host LAN IP> docker compose run --rm --service-ports alexa-mcp-auth " +
+  "- then open http://<host LAN IP>:3456/ in a browser on your network (not one with the Alexa app). " +
   "The server picks the new login up by itself.";
 
 /** ALEXA_MCP_LOGIN_CHECK_MS: 0 = off, otherwise 1 min .. ~24 days (setInterval's limit). */

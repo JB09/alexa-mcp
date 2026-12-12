@@ -96,8 +96,8 @@ test("with no token a tool call says there is no login yet and gives the full re
     const text = res.content?.map((x) => x.text).join(" ");
     assert.ok(res.isError);
     assert.match(text, /There is no Amazon login yet/);
-    // The Docker login needs the NUC's LAN IP; a command without it would fail.
-    assert.match(text, /ALEXA_MCP_PROXY_IP=<NUC LAN IP> docker compose run --rm --service-ports alexa-mcp-auth/);
+    // The Docker login needs the host's LAN IP; a command without it would fail.
+    assert.match(text, /ALEXA_MCP_PROXY_IP=<host LAN IP> docker compose run --rm --service-ports alexa-mcp-auth/);
     assert.doesNotMatch(text, /refused the stored login/);
   });
 });

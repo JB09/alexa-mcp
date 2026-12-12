@@ -74,7 +74,7 @@ services:
   #
   #   docker compose run --rm --service-ports alexa-mcp-auth
   #
-  # Port 3456 is published on the NUC's LAN address only, and only while this
+  # Port 3456 is published on the Docker host's LAN address only, and only while this
   # runs — closing it again is just the container exiting.
   alexa-mcp-auth:
     image: ${IMAGE:-ghcr.io/jb09/alexa-mcp:latest}
@@ -85,7 +85,7 @@ services:
       ALEXA_MCP_AMAZON_PAGE: ${ALEXA_MCP_AMAZON_PAGE:-amazon.com}
       ALEXA_MCP_ACCEPT_LANGUAGE: ${ALEXA_MCP_ACCEPT_LANGUAGE:-en-US}
       ALEXA_MCP_PROXY_LANGUAGE: ${ALEXA_MCP_PROXY_LANGUAGE:-en_US}
-      # The NUC's LAN IP. The browser URL must match it byte for byte:
+      # The Docker host's LAN IP. The browser URL must match it byte for byte:
       # http://<this>:3456/ . Left empty, the login refuses to start. (Not `:?`:
       # that would block `docker compose up` for the server as well.)
       ALEXA_MCP_PROXY_IP: ${ALEXA_MCP_PROXY_IP:-}

@@ -42,8 +42,8 @@ It is **read-only by default**. Destructive tools are only registered when you e
 
 ## Requirements
 
-- **Docker with Compose** on the machine that runs it (here: the NUC). Docker is the only supported
-  setup; the image is `ghcr.io/jb09/alexa-mcp`.
+- **Docker with Compose** on the machine that runs it (the Docker host). Docker is the only
+  supported setup; the image is `ghcr.io/jb09/alexa-mcp`.
 - **[Pomerium in MCP mode](https://www.pomerium.com/docs/capabilities/mcp)** in front of it, on a
   Docker network the container can join. The server has no authentication of its own.
 - An Amazon account with **app-based 2FA** (SMS/email OTP no longer works with Amazon's login).
@@ -97,14 +97,14 @@ docker compose up -d          # pulls the image; needs the external `pomerium` n
 **One-time login** (writes the token into the `alexa-mcp-data` volume):
 
 ```bash
-ALEXA_MCP_PROXY_IP=<nuc-lan-ip> docker compose run --rm --service-ports alexa-mcp-auth
+ALEXA_MCP_PROXY_IP=<host-lan-ip> docker compose run --rm --service-ports alexa-mcp-auth
 ```
 
-Open `http://<nuc-lan-ip>:3456/` in a browser on a machine **without** the Alexa app installed
+Open `http://<host-lan-ip>:3456/` in a browser on a machine **without** the Alexa app installed
 and sign in (Amazon requires app-based 2FA). Port 3456 is published on that LAN address only by
 this one-off container, so it closes again when the login finishes. The running server picks the
 token up by itself (within 30 seconds, or on the next tool call) and refreshes it in the volume
-every 4 days. Put `ALEXA_MCP_PROXY_IP=<nuc-lan-ip>` in `.env` and the command shortens to
+every 4 days. Put `ALEXA_MCP_PROXY_IP=<host-lan-ip>` in `.env` and the command shortens to
 `docker compose run --rm --service-ports alexa-mcp-auth`.
 
 Amazon lists the login as a device named "&lt;your first name&gt;'s alexa-mcp" under *Manage Your
@@ -116,7 +116,7 @@ would write its old token back at the next renewal):
 ```bash
 docker compose stop alexa-mcp
 docker compose run --rm --entrypoint rm alexa-mcp-auth /data/alexa.json   # delete the token
-ALEXA_MCP_DEVICE_NAME=<new name> ALEXA_MCP_PROXY_IP=<nuc-lan-ip> docker compose run --rm --service-ports alexa-mcp-auth
+ALEXA_MCP_DEVICE_NAME=<new name> ALEXA_MCP_PROXY_IP=<host-lan-ip> docker compose run --rm --service-ports alexa-mcp-auth
 docker compose start alexa-mcp
 ```
 
@@ -132,8 +132,8 @@ new image first; for example, Amazon broke refresh and login in June 2026 and `a
 5.0.4 fixed it). Tool calls then fail with a message that says to log in again, and the login
 watch alerts you (see *Getting told to log in again*).
 
-**Where you log in from.** Run the command on the NUC; over SSH is fine, it needs no screen. Open
-the page from any computer on your home network that does not have the Alexa app (a phone with
+**Where you log in from.** Run the command on the Docker host; over SSH is fine, it needs no screen.
+Open the page from any computer on your home network that does not have the Alexa app (a phone with
 the app tends to hand the login over to the app). Away from home you need a VPN into that network:
 the login page cannot go through Pomerium, because the login library builds its URLs as
 `http://<ALEXA_MCP_PROXY_IP>:3456/`.
@@ -334,7 +334,7 @@ ALEXA_MCP_PROXY_LANGUAGE=en_GB
 | `ALEXA_MCP_PROXY_LANGUAGE` | `en_US` | Language of the Amazon login page (e.g. `es_US`) |
 | `ALEXA_MCP_MARKETPLACE_ID` | `ATVPDKIKX0DER` (US) | Marketplace of voice triggers (e.g. `A2EUQ1WTGCTBG2` for amazon.ca) |
 | `ALEXA_MCP_TIMEZONE` | `America/New_York` | Default time zone of scheduled routines (e.g. `America/Chicago`, `America/Denver`, `America/Los_Angeles`) |
-| `ALEXA_MCP_PROXY_IP` | – (required for the login) | The NUC's LAN IP; the login page is `http://<this>:3456/` |
+| `ALEXA_MCP_PROXY_IP` | – (required for the login) | The Docker host's LAN IP; the login page is `http://<this>:3456/` |
 | `ALEXA_MCP_PROXY_PORT` | `3456` | Port of the login page (fixed in the compose file) |
 | `ALEXA_MCP_REFRESH_MS` | `345600000` (4 d) | Token refresh interval |
 | `ALEXA_MCP_LOGIN_CHECK_MS` | `3600000` (1 h) | How often to check that Amazon still accepts the login. `0` = off |

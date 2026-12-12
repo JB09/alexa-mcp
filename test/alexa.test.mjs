@@ -40,8 +40,8 @@ test("the login registers as alexa-mcp unless ALEXA_MCP_DEVICE_NAME says otherwi
     assert.equal(defaultConfig().deviceAppName, "alexa-mcp");
     process.env.ALEXA_MCP_DEVICE_NAME = ""; // compose passes an unset variable as ""
     assert.equal(defaultConfig().deviceAppName, "alexa-mcp");
-    process.env.ALEXA_MCP_DEVICE_NAME = "NUC Alexa MCP";
-    assert.equal(defaultConfig().deviceAppName, "NUC Alexa MCP");
+    process.env.ALEXA_MCP_DEVICE_NAME = "Home Alexa MCP";
+    assert.equal(defaultConfig().deviceAppName, "Home Alexa MCP");
   } finally {
     if (saved === undefined) delete process.env.ALEXA_MCP_DEVICE_NAME;
     else process.env.ALEXA_MCP_DEVICE_NAME = saved;
