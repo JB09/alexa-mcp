@@ -1,11 +1,11 @@
 # alexa-mcp
 
-[![CI](https://github.com/snordquist/alexa-mcp/actions/workflows/ci.yml/badge.svg)](https://github.com/snordquist/alexa-mcp/actions/workflows/ci.yml)
+[![CI](https://github.com/JB09/alexa-mcp/actions/workflows/ci.yml/badge.svg)](https://github.com/JB09/alexa-mcp/actions/workflows/ci.yml)
 
-**The cleanup-focused Alexa MCP server.** An [MCP](https://modelcontextprotocol.io) server
-that lets an AI assistant (Claude Code, Claude Desktop, …) **audit and clean up** your Amazon
-Alexa account: list and inspect **routines**, list **smart-home devices** and **delete the
-orphans** that pile up over time, plus read scenes and activity history.
+**Alexa voice routines for Home Assistant, managed by an AI assistant.** An
+[MCP](https://modelcontextprotocol.io) server that lets an AI assistant (Claude Code, Claude
+Desktop, …) create and maintain the routines in your Amazon Alexa account. The use it is built
+for: dozens of routines, each with several voice phrases, each running one Home Assistant script.
 
 It talks to Amazon's internal Alexa cloud API via
 [`alexa-remote2`](https://github.com/Apollon77/alexa-remote).
@@ -19,26 +19,35 @@ It talks to Amazon's internal Alexa cloud API via
 > (including 2FA); your credentials go only to Amazon — the local proxy only captures the
 > resulting session token afterwards.
 
-## Why this exists (vs. other Alexa MCP servers)
+## How it fits together
 
-Other Alexa MCP servers focus on **control** (announcements/TTS, volume, lists). This one does
-that **and** the things nothing else does — full **routine CRUD** (create/update/enable-disable/
-delete) and **audit & cleanup** that **Amazon's own app can no longer do** (bulk-deleting
-smart-home devices was removed from the Alexa web app). All reverse-engineered from the Alexa app
-and verified end-to-end.
+Alexa can't run a Home Assistant script directly, but it sees each script you expose to it as a
+**scene**. So every routine has the same shape:
 
-| Capability | This server |
-|---|---|
-| List / inspect routines (triggers + action sequence) | ✅ |
-| **Create / update / enable-disable / delete routines** | ✅ (write-gated; verified) |
-| Find routines with **broken references** (dangling targets) | ✅ |
-| List smart-home devices (with source + reachability) | ✅ |
-| **Delete a smart-home device** (orphan cleanup, reference-safe) | ✅ (write-gated) |
-| Scenes, groups (list/create/delete), activity history | ✅ |
-| Announcements / TTS / SSML, media transport, volume, DND | ✅ (write-gated) |
-| Shopping / to-do lists (read + add) | ✅ |
+1. **A Home Assistant script, exposed to Alexa.** Add it to `include_entities` under
+   `alexa: smart_home:` in `configuration.yaml`, give it a name no other Alexa device uses
+   (`entity_config` → `name`), restart Home Assistant and say "Alexa, discover devices". It then
+   shows up in `alexa_list_scenes` with `type: "SCENE"`.
+2. **An Alexa routine.** Several phrases, one action: the text command `turn on <scene name>`. A
+   voice routine runs it on the Echo you spoke to. `alexa_list_routines` shows which phrases are
+   already taken.
+3. **A spoken answer, if the script has one.** With
+   [Alexa Media Player](https://github.com/alandtse/alexa_media_player), the script calls
+   `alexa_media.update_last_called`, waits until it reports an Echo spoken to in the last few
+   seconds, then answers there with `notify.alexa_media_last_called`.
 
-It is **read-only by default**. Destructive tools are only registered when you explicitly opt in.
+For example, "is the washer done", "is the dryer done" and "is the laundry done", with their
+variants, can all run the scene *Laundry Status*: a script that reads the washer and dryer sensors
+and speaks the result on the Echo that was asked.
+
+The assistant does the Alexa side with this server. It checks new phrases for conflicts, previews
+each write with `dryRun`, creates and updates the routines, and runs them to test. The same server
+also audits the account (routines that point at deleted devices, orphaned smart-home devices) and
+handles announcements, volume and lists; see [Tools](#tools).
+
+It is **read-only by default**. The write tools are only registered when you set
+`ALEXA_MCP_ALLOW_WRITE=1`, and every one except `alexa_trigger_routine` also needs
+`confirm: true` on each call.
 
 ## Requirements
 
@@ -404,9 +413,6 @@ and add `-e ALEXA_MCP_AMAZON_PAGE=amazon.co.uk -e ALEXA_MCP_PROXY_LANGUAGE=en_GB
 ## Known limitations
 
 - **Unofficial API** — can break whenever Amazon changes it.
-- **Routine deletion endpoint is unverified.** `alexa_delete_routine` attempts
-  `DELETE /api/behaviors/v2/automations/{id}`, which is not documented or confirmed. Verify the
-  real request via browser DevTools before relying on it.
 - **Device deletion may not be permanent** if the underlying source still advertises the device:
   a skill that is still linked (and whose backend responds) or a Matter bridge will re-add it on
   the next discovery. Orphans whose backend is gone (unlinked skill, removed integration) stay
@@ -420,4 +426,6 @@ implementation notes.
 
 ## License
 
-[MIT](./LICENSE) © Sascha Nordquist
+[MIT](./LICENSE) © Sascha Nordquist. This project started from
+[snordquist/alexa-mcp](https://github.com/snordquist/alexa-mcp), by way of
+[pagueru/alexa-mcp](https://github.com/pagueru/alexa-mcp).
