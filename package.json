@@ -1,6 +1,6 @@
 {
   "name": "alexa-mcp",
-  "version": "0.8.0",
+  "version": "0.9.0",
   "description": "MCP server to audit and manage Amazon Alexa: create, update and clean up routines (multi-phrase voice triggers), smart-home devices, scenes and activity history. stdio or stateless Streamable HTTP behind Pomerium. Built on alexa-remote2.",
   "type": "module",
   "license": "MIT",
@@ -49,12 +49,14 @@
     "test": "npm run build && node --test"
   },
   "dependencies": {
-    "@modelcontextprotocol/sdk": "^1.29.0",
+    "@modelcontextprotocol/node": "^2.1.2",
+    "@modelcontextprotocol/server": "^2.5.0",
     "alexa-remote2": "^8.1.0",
     "jose": "^6.3.1",
-    "zod": "^3.23.0"
+    "zod": "^4.6.7"
   },
   "devDependencies": {
+    "@modelcontextprotocol/client": "^2.5.0",
     "@types/node": "^22.0.0",
     "typescript": "^5.6.0"
   }

@@ -43,6 +43,8 @@ services:
       # the upstream address (alexa-mcp:8080), not the public route name.
       MCP_ALLOWED_HOSTS: ${MCP_ALLOWED_HOSTS:-}
       MCP_ALLOWED_ORIGINS: ${MCP_ALLOWED_ORIGINS:-}
+      # tools/list cache lifetime for 2026-07-28 clients; empty = 1 hour.
+      TOOLS_LIST_TTL_MS: ${TOOLS_LIST_TTL_MS:-}
     volumes:
       - alexa-mcp-data:/data
     # No published `ports:` on purpose — do not bind a public interface. The

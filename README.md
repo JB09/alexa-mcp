@@ -91,10 +91,12 @@ claude mcp add alexa --env ALEXA_MCP_ALLOW_WRITE=1 -- node /ABSOLUTE/PATH/alexa-
 ## Self-hosted over HTTP behind Pomerium (Docker)
 
 `ALEXA_MCP_TRANSPORT=http` serves the same tools over **stateless** Streamable HTTP at `/mcp`,
-with an unauthenticated `/healthz` liveness route. No session is issued or checked, so a client
-that sends a new `Mcp-Session-Id` on every request (claude.ai's connector does) works, and every
-request shares **one** long-lived Alexa session, so token refreshes never race. The image
-`ghcr.io/jb09/alexa-mcp` runs this mode by default.
+with an unauthenticated `/healthz` liveness route. It speaks MCP **2026-07-28** (no `initialize`,
+no session, per-request metadata) and the 2025 revisions (`initialize`, then calls) on the same
+endpoint, through MCP TypeScript SDK 2.x. No session is issued or checked, so a client that sends
+a new `Mcp-Session-Id` on every request (claude.ai's connector does) works, and every request
+shares **one** long-lived Alexa session, so token refreshes never race. The image
+`ghcr.io/jb09/alexa-mcp` runs this mode by default. stdio serves both revisions too.
 
 ### ⚠️ This server MUST be gated by an authorization service
 
@@ -193,11 +195,13 @@ port; use `alexa-mcp:*`. `docker compose logs alexa-mcp | grep "Invalid Host"` i
 IMAGE=ghcr.io/jb09/alexa-mcp:latest scripts/smoke_test.sh
 ```
 
-Starts the image and drives real MCP traffic over a non-localhost `Host`: stateless
-`initialize` → `tools/list` → `tools/call` (with no and with fresh session ids), the guard both
-ways (200 / 421), the Pomerium gate (refuses to start without a JWKS URL, 401 without a valid
-assertion), write tools only with `ALEXA_MCP_ALLOW_WRITE=1`, and a non-root user with an empty,
-writable `/data`. No Amazon account needed. `.github/workflows/build.yml` builds the image, runs
+Starts the image and drives real MCP traffic over a non-localhost `Host`: 2025-era stateless
+`initialize` → `tools/list` → `tools/call` (with no and with fresh session ids), the 2026-07-28
+path (`server/discover` and `tools/list` with no session, the `tools/list` cache hint, `-32020`
+when a standard header disagrees with the body), the guard both ways (200 / 421), the Pomerium
+gate (refuses to start without a JWKS URL, 401 without a valid assertion), write tools only with
+`ALEXA_MCP_ALLOW_WRITE=1`, and a non-root user with an empty, writable `/data`. No Amazon account
+needed. `.github/workflows/build.yml` builds the image, runs
 this against it, and only then pushes that exact image to GHCR — on push to `main`, on PRs (build
 + test only), on manual dispatch, and weekly with `no-cache`. Dependabot watches npm, the base
 image and the actions. Pull rebuilds on the host with Watchtower (the compose file sets the
@@ -303,6 +307,7 @@ These are already the defaults in `docker-compose.yml` and `.env.example`.
 | `ALEXA_MCP_ALLOW_WRITE` | – | `1` enables the destructive tools |
 | `ALEXA_MCP_AUTH_PATH` | `.auth/alexa.json` (image: `/data/alexa.json`) | Token file location |
 | `ALEXA_MCP_TRANSPORT` | `stdio` | `http` serves stateless Streamable HTTP at `/mcp` (image default) |
+| `TOOLS_LIST_TTL_MS` | `3600000` (1 h) | How long a 2026-07-28 client may cache `tools/list` (`cacheScope: public`: the list is the same for every caller). After switching `ALEXA_MCP_ALLOW_WRITE`, reconnect the client or it may show the old tool list until this runs out |
 | `PORT` / `BIND` | `8080` / `127.0.0.1` (image: `0.0.0.0`) | HTTP listen port / address |
 | `MCP_ALLOWED_HOSTS` | – (guard off) | Comma-separated `Host` allowlist for `/mcp` (421 otherwise). `name:*` = any port. Not your public hostname — see below |
 | `MCP_ALLOWED_ORIGINS` | `https://<each allowed host>` | `Origin` allowlist (403 otherwise); no `Origin` header always passes |

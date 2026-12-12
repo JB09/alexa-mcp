@@ -8,14 +8,18 @@
 # answers 200 — so Docker reports the container **healthy** while every tool call
 # fails. This drives real MCP traffic instead.
 #
-#   Phase 1  stateless handshake + tools/list + a real tools/call over a
-#            NON-localhost Host, with no session id and with a fresh one per
+#   Phase 1  2025-era stateless handshake + tools/list + a real tools/call over
+#            a NON-localhost Host, with no session id and with a fresh one per
 #            request (claude.ai's connector), read-only by default
-#   Phase 2  the DNS-rebinding guard both ways: allowed Host 200, foreign Host 421
-#   Phase 3  the Pomerium gate: refuses to start without a JWKS URL, rejects a
+#   Phase 2  MCP 2026-07-28: server/discover, tools/list and tools/call with no
+#            initialize and no session, the tools/list cache hint, and -32020
+#            when a standard header disagrees with the body
+#   Phase 3  the DNS-rebinding guard both ways: allowed Host 200, foreign Host 421
+#   Phase 4  the Pomerium gate: refuses to start without a JWKS URL, rejects a
 #            request with no or a bogus assertion (401), keeps /healthz open
-#   Phase 4  ALEXA_MCP_ALLOW_WRITE=1 registers the write tools
-#   Phase 5  runs as non-root with a writable, empty /data (no token baked in)
+#   Phase 5  ALEXA_MCP_ALLOW_WRITE=1 registers the write tools; a write call
+#            without confirm:true is refused
+#   Phase 6  runs as non-root with a writable, empty /data (no token baked in)
 #
 # Usage:  IMAGE=ghcr.io/jb09/alexa-mcp:latest scripts/smoke_test.sh
 #
@@ -24,7 +28,7 @@
 # the tool and the token path is /data/alexa.json.
 #
 # To confirm the test can actually fail, temporarily change BIND in the
-# Dockerfile or drop the guard in src/http.ts and re-run — phase 1 or 2 must go
+# Dockerfile or drop the guard in src/http.ts and re-run — phase 1 or 3 must go
 # red. An assertion you have never seen fail is not a test.
 
 set -euo pipefail
@@ -39,6 +43,7 @@ FOREIGN_HOST="${FOREIGN_HOST:-attacker.example.com}"
 CONTAINER="${CONTAINER:-alexa-mcp-smoke}"
 URL="http://127.0.0.1:${PORT}/mcp"
 PROTOCOL_VERSION="2025-06-18"
+MODERN_VERSION="2026-07-28"
 READ_TOOLS="alexa_list_routines alexa_get_routine alexa_list_scenes alexa_list_devices"
 WRITE_TOOLS="alexa_create_routine alexa_update_routine alexa_rename_routine alexa_delete_routine"
 
@@ -82,9 +87,30 @@ mcp_post() {
     -H "MCP-Protocol-Version: ${PROTOCOL_VERSION}" "$@" --data-binary "$body"
 }
 
-# The streamable-HTTP transport answers in SSE frames; the JSON-RPC message is
-# the `data:` payload.
-sse_data() { sed -n 's/^data: //p' "$WORK/b"; }
+# A 2026-07-28 request: no initialize, no session. The protocol version, client
+# info and capabilities ride in params._meta, and the standard headers must
+# agree with the body. $1 Host, $2 method, $3 params JSON (without _meta), rest:
+# extra curl args (they come last, so a test can override a standard header).
+mcp_modern() {
+  local host="$1" method="$2" params="$3"; shift 3
+  local name; name="$(jq -r '.name // empty' <<<"$params")"
+  local body; body="$(jq -cn --arg m "$method" --arg v "$MODERN_VERSION" --argjson p "$params" \
+    '{jsonrpc:"2.0", id:9, method:$m, params:($p + {_meta:{
+       "io.modelcontextprotocol/protocolVersion":$v,
+       "io.modelcontextprotocol/clientInfo":{name:"smoke-test",version:"0"},
+       "io.modelcontextprotocol/clientCapabilities":{}}})}')"
+  curl -sS -o "$WORK/b" -D "$WORK/h" -w '%{http_code}' -X POST "$URL" \
+    -H "Host: ${host}" -H 'Content-Type: application/json' \
+    -H 'Accept: application/json, text/event-stream' \
+    -H "MCP-Protocol-Version: ${MODERN_VERSION}" -H "Mcp-Method: ${method}" \
+    ${name:+-H "Mcp-Name: ${name}"} "$@" --data-binary "$body"
+}
+
+# The JSON-RPC message in the last response: 2025-era answers come as SSE frames
+# (the `data:` payload), 2026-07-28 answers as plain JSON unless they stream.
+sse_data() {
+  if grep -qi '^content-type: *application/json' "$WORK/h"; then cat "$WORK/b"; else sed -n 's/^data: //p' "$WORK/b"; fi
+}
 has_session_header() { grep -qi '^mcp-session-id:' "$WORK/h"; }
 
 INIT='{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"'"$PROTOCOL_VERSION"'","capabilities":{},"clientInfo":{"name":"smoke-test","version":"0"}}}'
@@ -136,7 +162,33 @@ code="$(curl -sS -o /dev/null -w '%{http_code}' -H "Host: ${ROUTE_HOST}" "$URL")
 [ "$code" = "405" ] || fail "GET /mcp returned $code (want 405 in stateless mode)"
 ok "GET /mcp -> 405"
 
-echo "==> Phase 2: DNS-rebinding guard, both directions"
+echo "==> Phase 2: MCP 2026-07-28 (stateless by design)"
+code="$(mcp_modern "$ROUTE_HOST" server/discover '{}')"
+[ "$code" = "200" ] || fail "2026-07-28 server/discover returned $code (want 200): $(cat "$WORK/b")"
+sse_data | jq -e --arg v "$MODERN_VERSION" '(.result.supportedVersions | index($v)) != null' >/dev/null \
+  || fail "server/discover does not offer ${MODERN_VERSION}: $(cat "$WORK/b")"
+ok "server/discover offers ${MODERN_VERSION}"
+
+code="$(mcp_modern "$ROUTE_HOST" tools/list '{}')"
+[ "$code" = "200" ] || fail "2026-07-28 tools/list returned $code (want 200): $(cat "$WORK/b")"
+! has_session_header || fail "2026-07-28 tools/list returned an mcp-session-id"
+assert_tools "$READ_TOOLS"
+sse_data | jq -e '.result.cacheScope == "public" and (.result.ttlMs | type == "number" and . > 0)' >/dev/null \
+  || fail "2026-07-28 tools/list is missing the public cache hint: $(head -c 300 "$WORK/b")"
+ok "tools/list with no initialize or session; cache hint public, ttlMs $(sse_data | jq '.result.ttlMs')"
+
+code="$(mcp_modern "$ROUTE_HOST" tools/call '{"name":"alexa_list_routines","arguments":{}}')"
+[ "$code" = "200" ] || fail "2026-07-28 tools/call returned $code (want 200): $(cat "$WORK/b")"
+sse_data | jq -e '.result.isError == true and (.result.content[0].text | contains("/data/alexa.json"))' >/dev/null \
+  || fail "2026-07-28 tools/call did not reach the tool: $(cat "$WORK/b")"
+ok "tools/call reaches the tool"
+
+code="$(mcp_modern "$ROUTE_HOST" tools/list '{}' -H 'Mcp-Method: prompts/list')"
+[ "$code" = "400" ] || fail "a Mcp-Method header that disagrees with the body got $code (want 400)"
+sse_data | jq -e '.error.code == -32020' >/dev/null || fail "header mismatch is not -32020: $(cat "$WORK/b")"
+ok "Mcp-Method/body mismatch -> 400 / -32020"
+
+echo "==> Phase 3: DNS-rebinding guard, both directions"
 start_container -e "MCP_ALLOWED_HOSTS=${ROUTE_HOST}"
 wait_for_log "DNS-rebinding guard enabled — allowed hosts: ${ROUTE_HOST}" \
   || fail "startup log does not name the allowlist — did MCP_ALLOWED_HOSTS reach the container?"
@@ -148,14 +200,16 @@ ok "allowed Host -> 200"
 
 code="$(mcp_post "$FOREIGN_HOST" "$INIT")"
 [ "$code" = "421" ] || fail "foreign Host ${FOREIGN_HOST} got $code (want 421) — guard not enforcing"
-ok "foreign Host -> 421"
+code="$(mcp_modern "$FOREIGN_HOST" tools/list '{}')"
+[ "$code" = "421" ] || fail "2026-07-28 request from foreign Host got $code (want 421)"
+ok "foreign Host -> 421 (both protocol eras)"
 
 # The guard only covers /mcp, so a healthy healthz says nothing about tools.
 code="$(curl -sS -o /dev/null -w '%{http_code}' -H "Host: ${FOREIGN_HOST}" "http://127.0.0.1:${PORT}/healthz")"
 [ "$code" = "200" ] || fail "/healthz returned $code (want 200) — the liveness probe must stay open"
 ok "/healthz stays 200 even for a rejected Host (why healthz alone proves nothing)"
 
-echo "==> Phase 3: Pomerium identity gate"
+echo "==> Phase 4: Pomerium identity gate"
 docker rm -f "$CONTAINER" >/dev/null 2>&1 || true
 docker run -d --name "$CONTAINER" -e REQUIRE_POMERIUM_IDENTITY=true "$IMAGE" >/dev/null
 for _ in $(seq 1 20); do
@@ -175,7 +229,9 @@ start_container -e REQUIRE_POMERIUM_IDENTITY=true \
 wait_for_log "Pomerium identity gate ENABLED" || fail "startup log does not report the gate"
 code="$(mcp_post "$ROUTE_HOST" "$INIT")"
 [ "$code" = "401" ] || fail "no assertion got $code (want 401)"
-ok "no assertion -> 401"
+code="$(mcp_modern "$ROUTE_HOST" tools/list '{}')"
+[ "$code" = "401" ] || fail "2026-07-28 request with no assertion got $code (want 401)"
+ok "no assertion -> 401 (both protocol eras)"
 code="$(mcp_post "$ROUTE_HOST" "$INIT" -H 'X-Pomerium-Assertion: not.a.jwt')"
 [ "$code" = "401" ] || fail "bogus assertion got $code (want 401)"
 ok "bogus assertion -> 401"
@@ -185,7 +241,7 @@ code="$(curl -sS -o /dev/null -w '%{http_code}' "http://127.0.0.1:${PORT}/health
 [ "$code" = "200" ] || fail "/healthz returned $code behind the gate (want 200)"
 ok "/healthz stays open behind the gate"
 
-echo "==> Phase 4: writes are opt-in"
+echo "==> Phase 5: writes are opt-in"
 start_container -e ALEXA_MCP_ALLOW_WRITE=1
 wait_for_log 'write=ON' || fail "ALEXA_MCP_ALLOW_WRITE=1 did not turn writes on"
 code="$(mcp_post "$ROUTE_HOST" "$LIST")"
@@ -194,8 +250,13 @@ assert_tools "$WRITE_TOOLS"
 sse_data | jq -e '.result.tools[] | select(.name == "alexa_create_routine") | .inputSchema.properties.triggerUtterances.type == "array"' >/dev/null \
   || fail "alexa_create_routine does not take triggerUtterances"
 ok "write tools listed; create takes triggerUtterances"
+code="$(mcp_modern "$ROUTE_HOST" tools/call '{"name":"alexa_delete_routine","arguments":{"automationId":"smoke-test"}}')"
+sse_data | jq -e '(.error.message // (.result | select(.isError == true) | .content[0].text) // "") | test("confirm"; "i")' >/dev/null \
+  || fail "a write call without confirm:true was not refused: $(cat "$WORK/b")"
+sse_data | grep -q '/data/alexa.json' && fail "a write call without confirm:true reached the tool"
+ok "write call without confirm:true refused before the tool runs"
 
-echo "==> Phase 5: non-root, writable empty /data"
+echo "==> Phase 6: non-root, writable empty /data"
 docker run --rm --entrypoint sh "$IMAGE" -c '
   [ "$(id -u)" != 0 ] || { echo "runs as root"; exit 1; }
   [ -z "$(ls -A /data)" ] || { echo "/data is not empty in the image"; exit 1; }

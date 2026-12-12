@@ -6,14 +6,13 @@
  * when ALEXA_MCP_ALLOW_WRITE=1. The server NEVER starts a proxy login; if the
  * token is missing, the tools return a clear hint to run `npm run auth`.
  *
- * `createServer()` returns a fresh McpServer with every tool registered. stdio
- * uses one for the life of the process; the stateless HTTP transport builds
- * one per request (the SDK refuses to reuse a stateless transport, and a
- * server can only be connected to one transport at a time). The Alexa client
- * below is a module-level singleton, so every one of those servers shares ONE
- * long-lived alexa-remote2 session and its token refresh timer.
+ * `createServer()` returns a fresh McpServer with every tool registered. It is
+ * the server factory the MCP SDK (2.x) asks for: stdio uses one for the life of
+ * the connection; the stateless HTTP handler builds one per request. The Alexa
+ * client below is a module-level singleton, so every one of those servers
+ * shares ONE long-lived alexa-remote2 session and its token refresh timer.
  */
-import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
+import { McpServer } from "@modelcontextprotocol/server";
 import { realpathSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { z } from "zod";
@@ -73,7 +72,7 @@ function fail(msg: string) {
   return { isError: true, content: [{ type: "text" as const, text: msg }] };
 }
 
-export const SERVER_INFO = { name: "alexa-mcp", version: "0.8.0" } as const;
+export const SERVER_INFO = { name: "alexa-mcp", version: "0.9.0" } as const;
 
 // Tool registrations below run once, at import, against this recorder rather
 // than a live McpServer; createServer() replays them onto each new instance.
@@ -88,9 +87,22 @@ const server: Pick<McpServer, "registerTool"> = {
   }) as unknown as McpServer["registerTool"],
 };
 
+// How long (ms) a 2026-07-28 client may reuse a cached tools/list result. The
+// catalog is fixed for the life of the process (ALEXA_MCP_ALLOW_WRITE is read
+// once at start), so only a restart changes it. `public` is safe because the
+// list is identical for every caller: nothing in it depends on who is asking.
+// If a tool is ever registered per identity, this must become "private".
+const TOOLS_LIST_TTL_MS = Number(process.env.TOOLS_LIST_TTL_MS || 60 * 60 * 1000);
+if (!Number.isSafeInteger(TOOLS_LIST_TTL_MS) || TOOLS_LIST_TTL_MS < 0) {
+  throw new Error(`TOOLS_LIST_TTL_MS must be a whole number of milliseconds >= 0, got ${JSON.stringify(process.env.TOOLS_LIST_TTL_MS)}`);
+}
+const SERVER_OPTIONS = {
+  cacheHints: { "tools/list": { ttlMs: TOOLS_LIST_TTL_MS, cacheScope: "public" as const } },
+};
+
 /** A new McpServer with every tool registered (write tools only if enabled). */
 export function createServer(): McpServer {
-  const s = new McpServer(SERVER_INFO);
+  const s = new McpServer(SERVER_INFO, SERVER_OPTIONS);
   for (const args of registrations) (s.registerTool as (...a: unknown[]) => unknown)(...args);
   return s;
 }
@@ -103,7 +115,7 @@ server.registerTool(
   {
     title: "List Alexa devices",
     description: "All registered Echos / apps / Fire TVs (name, type, serial number).",
-    inputSchema: {},
+    inputSchema: z.object({}),
   },
   async () => {
     try {
@@ -131,7 +143,7 @@ server.registerTool(
       "All routines: automationId, name, status, phrases (every voice phrase that triggers it, " +
       "however Amazon stores them) and raw triggers. Use this to identify a routine (e.g. a " +
       "scheduled one that fires an unexpected scene) or to find which routine owns a phrase.",
-    inputSchema: { limit: z.number().int().positive().max(5000).optional() },
+    inputSchema: z.object({ limit: z.number().int().positive().max(5000).optional() }),
   },
   async ({ limit }) => {
     try {
@@ -159,7 +171,7 @@ server.registerTool(
   {
     title: "Inspect an Alexa routine",
     description: "Raw JSON of one routine (incl. action sequence) by automationId.",
-    inputSchema: { automationId: z.string() },
+    inputSchema: z.object({ automationId: z.string() }),
   },
   async ({ automationId }) => {
     try {
@@ -178,7 +190,7 @@ server.registerTool(
   {
     title: "List scenes / smart-home entities",
     description: "Smart-home entities including scenes usable as routine actions.",
-    inputSchema: { filter: z.string().optional() },
+    inputSchema: z.object({ filter: z.string().optional() }),
   },
   async ({ filter }) => {
     try {
@@ -208,11 +220,11 @@ server.registerTool(
     description:
       "Activity history (customer-history-records-v2). Shows what fired when — useful to " +
       "confirm when a routine or command was triggered.",
-    inputSchema: {
+    inputSchema: z.object({
       startTimeMs: z.number().int().optional(),
       endTimeMs: z.number().int().optional(),
       recordType: z.string().optional(),
-    },
+    }),
   },
   async ({ startTimeMs, endTimeMs, recordType }) => {
     try {
@@ -244,10 +256,10 @@ server.registerTool(
       "SKILL = a smart-home skill, AAA = Matter/Matter bridge) and — for skill devices — the " +
       "backing entity id. Use this to find orphaned devices (still in Alexa but no longer " +
       "exposed by their source).",
-    inputSchema: {
+    inputSchema: z.object({
       manufacturer: z.string().optional(),
       onlyManufacturer: z.string().optional(),
-    },
+    }),
   },
   async ({ manufacturer, onlyManufacturer }) => {
     try {
@@ -281,7 +293,7 @@ server.registerTool(
       "Read-only. Scans every routine's action targets and reports any that point to a device, " +
       "scene or group that no longer exists (dangling references — e.g. after a device was " +
       "deleted). Catches routines silently broken by cleanup.",
-    inputSchema: {},
+    inputSchema: z.object({}),
   },
   async () => {
     try {
@@ -352,7 +364,7 @@ server.registerTool(
 // -- Control read tools (parity with control-focused servers) ---------------
 server.registerTool(
   "alexa_get_volumes",
-  { title: "Get device volumes", description: "Current speaker volume of every device.", inputSchema: {} },
+  { title: "Get device volumes", description: "Current speaker volume of every device.", inputSchema: z.object({}) },
   async () => {
     try { const alexa = await getAlexa(); return ok(await call((cb) => (alexa as any).getAllDeviceVolumes(cb))); }
     catch (e: any) { return fail(hint(e)); }
@@ -361,7 +373,7 @@ server.registerTool(
 
 server.registerTool(
   "alexa_get_do_not_disturb",
-  { title: "Get Do-Not-Disturb status", description: "Do-Not-Disturb state per device.", inputSchema: {} },
+  { title: "Get Do-Not-Disturb status", description: "Do-Not-Disturb state per device.", inputSchema: z.object({}) },
   async () => {
     try { const alexa = await getAlexa(); return ok(await call((cb) => (alexa as any).getDoNotDisturb(cb))); }
     catch (e: any) { return fail(hint(e)); }
@@ -373,7 +385,7 @@ server.registerTool(
   {
     title: "Query smart-home device state",
     description: "Live state of smart-home devices/groups by applianceId (or entityId).",
-    inputSchema: { applianceIds: z.array(z.string()).min(1), entityType: z.enum(["APPLIANCE", "GROUP"]).optional() },
+    inputSchema: z.object({ applianceIds: z.array(z.string()).min(1), entityType: z.enum(["APPLIANCE", "GROUP"]).optional() }),
   },
   async ({ applianceIds, entityType }) => {
     try {
@@ -388,7 +400,7 @@ server.registerTool(
 
 server.registerTool(
   "alexa_list_groups",
-  { title: "List smart-home groups", description: "Smart-home groups (rooms/spaces) with members.", inputSchema: {} },
+  { title: "List smart-home groups", description: "Smart-home groups (rooms/spaces) with members.", inputSchema: z.object({}) },
   async () => {
     try {
       const alexa = await getAlexa();
@@ -403,7 +415,7 @@ server.registerTool(
 
 server.registerTool(
   "alexa_list_lists",
-  { title: "List shopping/to-do lists", description: "Alexa lists (shopping list, to-do, custom).", inputSchema: {} },
+  { title: "List shopping/to-do lists", description: "Alexa lists (shopping list, to-do, custom).", inputSchema: z.object({}) },
   async () => {
     try {
       const alexa = await getAlexa();
@@ -425,7 +437,7 @@ server.registerTool(
   {
     title: "Get items of a list",
     description: "Items of a list by listId (from alexa_list_lists).",
-    inputSchema: { listId: z.string() },
+    inputSchema: z.object({ listId: z.string() }),
   },
   async ({ listId }) => {
     try {
@@ -445,7 +457,7 @@ server.registerTool(
   {
     title: "Now playing / player state",
     description: "Current media player state (now playing, progress, provider) for a device.",
-    inputSchema: { device: z.string() },
+    inputSchema: z.object({ device: z.string() }),
   },
   async ({ device }) => {
     try {
@@ -461,7 +473,7 @@ server.registerTool(
   {
     title: "List reminders / alarms / timers",
     description: "All notifications (reminders, alarms, timers) with id, type, time, label, status.",
-    inputSchema: { type: z.enum(["Reminder", "Alarm", "Timer"]).optional() },
+    inputSchema: z.object({ type: z.enum(["Reminder", "Alarm", "Timer"]).optional() }),
   },
   async ({ type }) => {
     try {
@@ -493,11 +505,11 @@ if (ALLOW_WRITE) {
         "override) and verifies afterwards that it is actually gone. The applianceId is " +
         "URL-encoded automatically (it contains #/=), otherwise the DELETE is a silent no-op. " +
         "Requires confirm:true.",
-      inputSchema: {
+      inputSchema: z.object({
         applianceId: z.string(),
         confirm: z.literal(true),
         force: z.boolean().optional(),
-      },
+      }),
     },
     async ({ applianceId, force }) => {
       try {
@@ -566,10 +578,10 @@ if (ALLOW_WRITE) {
       description:
         "Executes a routine (replays its sequence as a PREVIEW behavior). Needs a target Echo " +
         "(serial) — the first device is used if none is given.",
-      inputSchema: {
+      inputSchema: z.object({
         automationId: z.string(),
         deviceSerial: z.string().optional(),
-      },
+      }),
     },
     async ({ automationId, deviceSerial }) => {
       try {
@@ -603,10 +615,10 @@ if (ALLOW_WRITE) {
       description:
         "Deletes a routine via DELETE /api/behaviors/automations/{id} (the non-v2 path; verified " +
         "end-to-end). Requires confirm:true.",
-      inputSchema: {
+      inputSchema: z.object({
         automationId: z.string(),
         confirm: z.literal(true),
-      },
+      }),
     },
     async ({ automationId }) => {
       try {
@@ -641,16 +653,16 @@ if (ALLOW_WRITE) {
     triggerTimeZone: z.string().optional(),
   } as const;
   const actionsShape = z
-    .array(z.object({ type: z.string(), operationPayload: z.record(z.any()) }))
+    .array(z.object({ type: z.string(), operationPayload: z.record(z.string(), z.any()) }))
     .min(1);
-  const routineWriteShape = {
+  const routineWriteShape = z.object({
     name: z.string(),
     ...triggerShape,
     actions: actionsShape,
     status: z.enum(["ENABLED", "DISABLED"]).optional(),
     dryRun: z.boolean().optional(),
     confirm: z.literal(true),
-  } as const;
+  });
 
   // triggerUtterance (back-compat) and triggerUtterances are merged into one
   // voice trigger: triggerUtterance first, duplicates dropped.
@@ -710,7 +722,7 @@ if (ALLOW_WRITE) {
         "to add a phrase send the full list (read it from alexa_list_routines). Omitted actions, " +
         "name and status are kept too. Same action shape as alexa_create_routine. dryRun returns " +
         "the body without sending it. Requires confirm:true.",
-      inputSchema: {
+      inputSchema: z.object({
         automationId: z.string(),
         name: z.string().optional(),
         ...triggerShape,
@@ -718,7 +730,7 @@ if (ALLOW_WRITE) {
         status: z.enum(["ENABLED", "DISABLED"]).optional(),
         dryRun: z.boolean().optional(),
         confirm: z.literal(true),
-      },
+      }),
     },
     async (a) => {
       try {
@@ -746,12 +758,12 @@ if (ALLOW_WRITE) {
         "endpoint, so this rebuilds the routine's write body from its current state and PUTs it " +
         "with the status flipped; verifies the new status. Works for voice/time-triggered " +
         "routines; exotic trigger/action types may not round-trip. Requires confirm:true.",
-      inputSchema: {
+      inputSchema: z.object({
         automationId: z.string(),
         enabled: z.boolean(),
         dryRun: z.boolean().optional(),
         confirm: z.literal(true),
-      },
+      }),
     },
     async ({ automationId, enabled, dryRun }) => {
       try {
@@ -774,12 +786,12 @@ if (ALLOW_WRITE) {
         "routine's current state (like alexa_set_routine_enabled), so it also works for routines " +
         "alexa_update_routine cannot express. Verifies the new name. dryRun returns the body " +
         "without sending it. Requires confirm:true.",
-      inputSchema: {
+      inputSchema: z.object({
         automationId: z.string(),
         name: z.string().min(1),
         dryRun: z.boolean().optional(),
         confirm: z.literal(true),
-      },
+      }),
     },
     async ({ automationId, name, dryRun }) => {
       try {
@@ -800,12 +812,12 @@ if (ALLOW_WRITE) {
       description:
         "Makes an Echo say something. mode 'speak' = plain TTS, 'announcement' = the chime + " +
         "'announcement on all/one device', 'ssml' = SSML markup in text. device = Echo name or serial.",
-      inputSchema: {
+      inputSchema: z.object({
         device: z.string(),
         text: z.string(),
         mode: z.enum(["speak", "announcement", "ssml"]).optional(),
         confirm: z.literal(true),
-      },
+      }),
     },
     async ({ device, text, mode }) => {
       try {
@@ -821,7 +833,7 @@ if (ALLOW_WRITE) {
     {
       title: "Send a text command to Alexa",
       description: "Runs a typed command as if spoken to the device (e.g. 'wie spät ist es').",
-      inputSchema: { device: z.string(), text: z.string(), confirm: z.literal(true) },
+      inputSchema: z.object({ device: z.string(), text: z.string(), confirm: z.literal(true) }),
     },
     async ({ device, text }) => {
       try {
@@ -837,7 +849,7 @@ if (ALLOW_WRITE) {
     {
       title: "Set device volume",
       description: "Sets an Echo's speaker volume (0–100). device = name or serial.",
-      inputSchema: { device: z.string(), volume: z.number().int().min(0).max(100), confirm: z.literal(true) },
+      inputSchema: z.object({ device: z.string(), volume: z.number().int().min(0).max(100), confirm: z.literal(true) }),
     },
     async ({ device, volume }) => {
       try {
@@ -853,7 +865,7 @@ if (ALLOW_WRITE) {
     {
       title: "Set Do-Not-Disturb",
       description: "Enables/disables Do-Not-Disturb on a device. device = name or serial.",
-      inputSchema: { device: z.string(), enabled: z.boolean(), confirm: z.literal(true) },
+      inputSchema: z.object({ device: z.string(), enabled: z.boolean(), confirm: z.literal(true) }),
     },
     async ({ device, enabled }) => {
       try {
@@ -869,7 +881,7 @@ if (ALLOW_WRITE) {
     {
       title: "Add an item to a list",
       description: "Adds an item (text) to a list by listId (from alexa_list_lists).",
-      inputSchema: { listId: z.string(), value: z.string(), confirm: z.literal(true) },
+      inputSchema: z.object({ listId: z.string(), value: z.string(), confirm: z.literal(true) }),
     },
     async ({ listId, value }) => {
       try {
@@ -888,12 +900,12 @@ if (ALLOW_WRITE) {
         "Controls media playback on a device: play, pause, next, previous, forward, rewind, " +
         "shuffle, repeat. For shuffle/repeat pass value:true/false. device = name or serial. " +
         "Verified on Echo Show.",
-      inputSchema: {
+      inputSchema: z.object({
         device: z.string(),
         command: z.enum(["play", "pause", "next", "previous", "forward", "rewind", "shuffle", "repeat"]),
         value: z.boolean().optional(),
         confirm: z.literal(true),
-      },
+      }),
     },
     async ({ device, command, value }) => {
       try {
@@ -912,11 +924,11 @@ if (ALLOW_WRITE) {
         "Creates a smart-home group (room/space) via POST /api/phoenix/group and returns its " +
         "groupId. Pass applianceIds (from alexa_list_smarthome_devices) to add members, or none " +
         "for an empty group. Requires confirm:true.",
-      inputSchema: {
+      inputSchema: z.object({
         name: z.string(),
         applianceIds: z.array(z.string()).optional(),
         confirm: z.literal(true),
-      },
+      }),
     },
     async ({ name, applianceIds }) => {
       try {
@@ -945,7 +957,7 @@ if (ALLOW_WRITE) {
       title: "Delete a smart-home group",
       description: "Deletes a smart-home group by groupId (from alexa_list_groups). The member " +
         "devices are NOT deleted — only the group. Requires confirm:true.",
-      inputSchema: { groupId: z.string(), confirm: z.literal(true) },
+      inputSchema: z.object({ groupId: z.string(), confirm: z.literal(true) }),
     },
     async ({ groupId }) => {
       try {
@@ -971,11 +983,11 @@ if (ALLOW_WRITE) {
       description:
         "Edits a list item's text and/or marks it complete. Reads the item first for its required " +
         "version (optimistic concurrency). Pass value (new text) and/or completed (true/false).",
-      inputSchema: {
+      inputSchema: z.object({
         listId: z.string(), itemId: z.string(),
         value: z.string().optional(), completed: z.boolean().optional(),
         confirm: z.literal(true),
-      },
+      }),
     },
     async ({ listId, itemId, value, completed }) => {
       try {
@@ -995,7 +1007,7 @@ if (ALLOW_WRITE) {
     {
       title: "Delete a list item",
       description: "Removes an item from a list (reads its version first). Requires confirm:true.",
-      inputSchema: { listId: z.string(), itemId: z.string(), confirm: z.literal(true) },
+      inputSchema: z.object({ listId: z.string(), itemId: z.string(), confirm: z.literal(true) }),
     },
     async ({ listId, itemId }) => {
       try {
@@ -1016,7 +1028,7 @@ if (ALLOW_WRITE) {
       description:
         "Enables or disables a smart-home device by applianceId (from alexa_list_smarthome_devices). " +
         "Disabled devices stay in Alexa but are inactive. Requires confirm:true.",
-      inputSchema: { applianceId: z.string(), enabled: z.boolean(), confirm: z.literal(true) },
+      inputSchema: z.object({ applianceId: z.string(), enabled: z.boolean(), confirm: z.literal(true) }),
     },
     async ({ applianceId, enabled }) => {
       try {
@@ -1045,12 +1057,12 @@ if (ALLOW_WRITE) {
         "Renames a group and/or sets its members. NOTE: applianceIds is a full REPLACE list — " +
         "the tool reads the current group and preserves fields you don't pass (so a rename keeps " +
         "members). Requires confirm:true.",
-      inputSchema: {
+      inputSchema: z.object({
         groupId: z.string(),
         name: z.string().optional(),
         applianceIds: z.array(z.string()).optional(),
         confirm: z.literal(true),
-      },
+      }),
     },
     async ({ groupId, name, applianceIds }) => {
       try {
@@ -1087,7 +1099,7 @@ if (ALLOW_WRITE) {
       description:
         "Creates a reminder on a device. when = ISO datetime (e.g. 2026-07-20T07:30:00), local " +
         "time. device = Echo name or serial. Requires confirm:true.",
-      inputSchema: { device: z.string(), label: z.string(), when: z.string(), confirm: z.literal(true) },
+      inputSchema: z.object({ device: z.string(), label: z.string(), when: z.string(), confirm: z.literal(true) }),
     },
     async ({ device, label, when }) => {
       try {
@@ -1108,7 +1120,7 @@ if (ALLOW_WRITE) {
       description:
         "Creates an alarm on a device (it WILL ring). when = ISO datetime, must be < 1 year out " +
         "(Amazon rejects beyond that). device = Echo name or serial. Requires confirm:true.",
-      inputSchema: { device: z.string(), when: z.string(), label: z.string().optional(), confirm: z.literal(true) },
+      inputSchema: z.object({ device: z.string(), when: z.string(), label: z.string().optional(), confirm: z.literal(true) }),
     },
     async ({ device, when, label }) => {
       try {
@@ -1127,7 +1139,7 @@ if (ALLOW_WRITE) {
     {
       title: "Delete a reminder / alarm / timer",
       description: "Deletes a notification by id (from alexa_list_notifications). Requires confirm:true.",
-      inputSchema: { id: z.string(), confirm: z.literal(true) },
+      inputSchema: z.object({ id: z.string(), confirm: z.literal(true) }),
     },
     async ({ id }) => {
       try {

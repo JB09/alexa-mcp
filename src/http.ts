@@ -1,27 +1,32 @@
 /**
  * Streamable HTTP transport (stateless), for running behind Pomerium.
  *
- *   POST /mcp     MCP over Streamable HTTP. Stateless: no Mcp-Session-Id is
- *                 issued or checked, so a client that sends a new one on every
- *                 request (claude.ai's connector does, SEP-2567) just works.
- *   GET  /mcp     405 (no standalone SSE stream in stateless mode)
+ *   POST /mcp     MCP over Streamable HTTP, served by the SDK's createMcpHandler:
+ *                 2026-07-28 clients (no initialize, per-request _meta envelope)
+ *                 and 2025-era clients (initialize, then calls) on one endpoint.
+ *                 Stateless either way: no Mcp-Session-Id is issued or checked,
+ *                 so a client that sends a new one on every request (claude.ai's
+ *                 connector does, SEP-2567) just works.
+ *   GET  /mcp     405 for 2025-era session streams (answered by the SDK)
  *   GET  /healthz liveness only: no guard, no gate, no Alexa call
  *
- * Every POST gets its own McpServer + transport (the SDK refuses to reuse a
- * stateless transport); they all share the one module-level alexa-remote2
- * client in index.ts, so there is exactly one Amazon session and one token
- * refresh timer no matter how many requests arrive.
+ * The SDK builds a fresh McpServer from createServer() for each request; they
+ * all share the one module-level alexa-remote2 client in index.ts, so there is
+ * exactly one Amazon session and one token refresh timer no matter how many
+ * requests arrive.
  *
- * No auth of its own beyond the optional Pomerium assertion check
- * (pomerium.ts): Pomerium's MCP mode owns the Authorization header.
+ * createMcpHandler checks no Host, Origin or token itself, so the DNS-rebinding
+ * guard and the optional Pomerium assertion check (pomerium.ts) run here, in
+ * front of it. Nothing else authenticates: Pomerium's MCP mode owns the
+ * Authorization header.
  */
 import { createServer as createNodeServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
-import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
-import { StreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/streamableHttp.js";
+import { toNodeHandler } from "@modelcontextprotocol/node";
+import { createMcpHandler, type McpServer } from "@modelcontextprotocol/server";
 import type { IdentityCheck } from "./pomerium.js";
 
 export interface HttpAppOptions {
-  /** Builds a fresh, fully registered McpServer (one per request). */
+  /** Builds a fresh, fully registered McpServer (the SDK calls it once per request). */
   createServer: () => McpServer;
   /** Host allowlist for /mcp. Empty = guard off. `name:*` allows any port. */
   allowedHosts?: string[];
@@ -60,8 +65,14 @@ function sendJsonRpcError(res: ServerResponse, status: number, message: string, 
     .end(JSON.stringify({ jsonrpc: "2.0", error: { code: -32000, message }, id: null }));
 }
 
+/** The HTTP server plus the MCP handler behind it (close both on shutdown). */
+export interface HttpApp {
+  server: Server;
+  close: () => Promise<void>;
+}
+
 /** Builds (but does not start) the HTTP server. */
-export function createHttpApp(opts: HttpAppOptions): Server {
+export function createHttpApp(opts: HttpAppOptions): HttpApp {
   const log = opts.log ?? ((m: string) => console.error(m));
   const allowedHosts = opts.allowedHosts ?? [];
   const allowedOrigins = opts.allowedOrigins?.length
@@ -69,7 +80,14 @@ export function createHttpApp(opts: HttpAppOptions): Server {
     : allowedHosts.map((h) => `https://${h}`);
   const identityGate = opts.identityGate ?? (async () => ({ ok: true }) as IdentityCheck);
 
-  return createNodeServer(async (req, res) => {
+  // Reports both server faults and requests the SDK refused (bad headers, wrong
+  // media type); the client already got the matching 4xx/5xx.
+  const onerror = (err: Error) => log(`[http] /mcp: ${err?.message ?? err}`);
+  // Default legacy: 'stateless' keeps 2025-era clients working next to 2026-07-28 ones.
+  const mcp = createMcpHandler(() => opts.createServer(), { onerror, logger: sdkLogger(log) });
+  const handle = toNodeHandler(mcp, { onerror });
+
+  const server = createNodeServer(async (req, res) => {
     const path = new URL(req.url ?? "/", "http://localhost").pathname;
 
     if (path === "/healthz") {
@@ -100,22 +118,22 @@ export function createHttpApp(opts: HttpAppOptions): Server {
       return sendText(res, identity.status, identity.body);
     }
 
-    if (req.method !== "POST") {
-      return sendJsonRpcError(res, 405, "Method not allowed.", { Allow: "POST" });
-    }
-
-    const server = opts.createServer();
-    const transport = new StreamableHTTPServerTransport({ sessionIdGenerator: undefined });
-    res.on("close", () => {
-      void transport.close();
-      void server.close();
-    });
     try {
-      await server.connect(transport);
-      await transport.handleRequest(req, res);
+      await handle(req, res);
     } catch (err: any) {
-      log(`[http] Error handling /mcp request: ${err?.message ?? err}`);
+      onerror(err);
       if (!res.headersSent) sendJsonRpcError(res, 500, "Internal server error");
     }
   });
+
+  return { server, close: () => mcp.close() };
+}
+
+/**
+ * Routes the SDK's warnings to our stderr log (debug is dropped). Only the
+ * first argument, the message, is kept: never the extra arguments, which can
+ * carry request material, so nothing token-like reaches a log.
+ */
+function sdkLogger(log: (m: string) => void) {
+  return { warn: (msg: unknown) => log(`[mcp] ${String(msg)}`) };
 }

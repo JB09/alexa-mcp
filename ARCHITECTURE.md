@@ -8,8 +8,10 @@ extend it or understand the non-obvious bits of Amazon's internal Alexa API.
 - **TypeScript / Node ≥ 20.** Compiled with `tsc` to `dist/`, run on plain Node — no bundler,
   no `tsx`. (Node can strip types natively, but it does not rewrite `.js` import specifiers to
   `.ts`, so the compiled-output path is used.)
-- **MCP:** `@modelcontextprotocol/sdk` (`McpServer` + `registerTool`, stdio transport).
-  Tool input schemas are Zod *raw shapes* (a plain object of Zod fields, **not** `z.object(...)`).
+- **MCP:** TypeScript SDK 2.x — `@modelcontextprotocol/server` (`McpServer` + `registerTool`,
+  `serveStdio`, `createMcpHandler`) and `@modelcontextprotocol/node` (`toNodeHandler`). Serves
+  protocol 2026-07-28 and the 2025 revisions. Tool input schemas are `z.object({...})` (zod ≥ 4.2;
+  the 2.x SDK takes Standard Schema objects, and raw shapes are deprecated).
 - **Alexa client:** `alexa-remote2`, which bundles `alexa-cookie2` internally —
   `AlexaRemote.init()` drives the whole cookie/proxy/refresh lifecycle. You do not call
   `alexa-cookie2` directly.
@@ -221,15 +223,22 @@ the tool code keeps upstream's shape and upstream changes merge). When `index.ts
 entrypoint it calls `run()` (`src/run.ts`), which picks the transport; importing it (tests) only
 gets `createServer()`.
 
-- **stdio** (default): one server for the life of the process.
-- **http** (`ALEXA_MCP_TRANSPORT=http`, `src/http.ts`): stateless Streamable HTTP
-  (`sessionIdGenerator: undefined`). Each POST gets its own `McpServer` + transport — the SDK
-  refuses to reuse a stateless transport and a server connects to one transport at a time — but
-  they all share the module-level alexa-remote2 client, so there is one Amazon session and one
-  token-refresh timer however many requests (or `Mcp-Session-Id`s) arrive. `GET /mcp` is 405.
-  In front of `/mcp`: an optional Host/Origin allowlist (421/403) and an optional check of
-  Pomerium's identity assertion JWT (`src/pomerium.ts`, ES256 via `jose`, 401). The server never
-  reads `Authorization`; Pomerium's MCP mode owns it.
+- **stdio** (default): `serveStdio(createServer)`: one server for the life of the connection.
+  The opening message picks the protocol era (2026-07-28 or 2025).
+- **http** (`ALEXA_MCP_TRANSPORT=http`, `src/http.ts`): `createMcpHandler(createServer)` behind
+  `toNodeHandler`, stateless. A 2026-07-28 request carries its protocol version, client info and
+  capabilities in `params._meta` plus matching `MCP-Protocol-Version` / `Mcp-Method` / `Mcp-Name`
+  headers (400 / `-32020` on a mismatch), and needs no `initialize`. A 2025-era request is served
+  the old stateless way (fresh transport, no session id). Either way the SDK builds a fresh
+  `McpServer` per request, and they all share the module-level alexa-remote2 client, so there is
+  one Amazon session and one token-refresh timer however many requests (or `Mcp-Session-Id`s)
+  arrive. `GET`/`DELETE /mcp` are 405 and a non-JSON POST is 415 (both from the SDK).
+  `tools/list` carries a `public` cache hint on 2026-07-28 (`TOOLS_LIST_TTL_MS`, default 1 h):
+  the catalog depends only on `ALEXA_MCP_ALLOW_WRITE`, which is read once at start.
+  `createMcpHandler` validates no Host, Origin or token, so in front of it: an optional
+  Host/Origin allowlist (421/403) and an optional check of Pomerium's identity assertion JWT
+  (`src/pomerium.ts`, ES256 via `jose`, 401). The server never reads `Authorization`; Pomerium's
+  MCP mode owns it.
 
 Library logging: alexa-remote2 logs the whole stored registration and alexa-cookie2 logs cookie
 values, so `initAlexa` only ever hands them a logger wrapped in `redactingLogger` (`src/util.ts`),

@@ -9,8 +9,8 @@
  * is no import cycle. Logs go to stderr in both modes (stdout is the protocol
  * channel for stdio).
  */
-import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
-import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
+import type { McpServer } from "@modelcontextprotocol/server";
+import { serveStdio } from "@modelcontextprotocol/server/stdio";
 import { createHttpApp, parseList } from "./http.js";
 import { createIdentityGate, pomeriumConfigFromEnv } from "./pomerium.js";
 
@@ -53,18 +53,20 @@ export async function run(createServer: () => McpServer, allowWrite: boolean): P
     );
 
     const app = createHttpApp({ createServer, allowedHosts, allowedOrigins, identityGate, log });
-    app.listen(port, bind, () => {
+    app.server.listen(port, bind, () => {
       log(`[alexa-mcp] HTTP listening on http://${bind}:${port}/mcp (stateless; ${writeNote}).`);
     });
     const shutdown = () => {
-      app.close(() => process.exit(0));
+      void app.close();
+      app.server.close(() => process.exit(0));
       // An in-flight request must not hold `docker stop` until its 10s SIGKILL.
       setTimeout(() => process.exit(0), 5000).unref();
     };
     process.on("SIGTERM", shutdown);
     process.on("SIGINT", shutdown);
   } else if (transportName === "stdio") {
-    await createServer().connect(new StdioServerTransport());
+    // One server for the connection; serves 2026-07-28 and 2025-era clients alike.
+    serveStdio(() => createServer());
     log(
       `[alexa-mcp] ready (${writeNote}). ` +
         `${allowWrite ? "" : "Set ALEXA_MCP_ALLOW_WRITE=1 for trigger/delete tools."}`,
@@ -72,5 +74,5 @@ export async function run(createServer: () => McpServer, allowWrite: boolean): P
   } else {
     log(`[alexa-mcp] Unknown ALEXA_MCP_TRANSPORT=${JSON.stringify(transportName)} (use stdio or http).`);
     process.exit(1);
-}
+  }
 }

@@ -6,6 +6,7 @@ import { generateKeyPair, exportJWK, createLocalJWKSet, SignJWT } from "jose";
 import { createHttpApp, matchesAllowlist, parseList } from "../dist/http.js";
 import { createIdentityGate, pomeriumConfigFromEnv } from "../dist/pomerium.js";
 import { createServer } from "../dist/index.js";
+import { Client, StreamableHTTPClientTransport } from "@modelcontextprotocol/client";
 
 // Minimal HTTP client: fetch() will not let us set Host, which the guard tests need.
 function send(port, { method = "POST", path = "/mcp", headers = {}, body } = {}) {
@@ -31,21 +32,53 @@ const INIT = {
 };
 const TOOLS_LIST = { jsonrpc: "2.0", id: 2, method: "tools/list" };
 
-// The transport answers in SSE frames; the JSON-RPC message is the `data:` line.
-const rpc = (res) => JSON.parse(res.body.split("\n").find((l) => l.startsWith("data: ")).slice(6));
+// 2026-07-28: no initialize; every request carries the _meta envelope and the
+// standard headers (MCP-Protocol-Version, Mcp-Method) that must match the body.
+const MODERN = "2026-07-28";
+const ENVELOPE = {
+  "io.modelcontextprotocol/protocolVersion": MODERN,
+  "io.modelcontextprotocol/clientInfo": { name: "test", version: "0" },
+  "io.modelcontextprotocol/clientCapabilities": {},
+};
+const modern = (id, method, params = {}) => ({
+  headers: { ...MCP_HEADERS, "MCP-Protocol-Version": MODERN, "Mcp-Method": method },
+  body: { jsonrpc: "2.0", id, method, params: { ...params, _meta: ENVELOPE } },
+});
+
+// 2025-era answers come as SSE frames (the message is the `data:` line);
+// 2026-07-28 answers are plain JSON unless the server streams.
+const rpc = (res) =>
+  /^\s*\{/.test(res.body)
+    ? JSON.parse(res.body)
+    : JSON.parse(res.body.split("\n").find((l) => l.startsWith("data: ")).slice(6));
 
 async function listen(opts) {
-  const server = createHttpApp({ createServer, log: () => {}, ...opts });
-  await new Promise((r) => server.listen(0, "127.0.0.1", r));
-  return { server, port: server.address().port };
+  const app = createHttpApp({ createServer, log: () => {}, ...opts });
+  await new Promise((r) => app.server.listen(0, "127.0.0.1", r));
+  return { app, port: app.server.address().port };
 }
-const close = (server) => new Promise((r) => server.close(r));
+const close = async (app) => {
+  await new Promise((r) => app.server.close(r));
+  await app.close();
+};
+
+// The SDK's own client, over real HTTP, so it passes through the guard and gate.
+async function sdkClient(port, { era = "auto", headers = {} } = {}) {
+  const client = new Client(
+    { name: "test", version: "0" },
+    era === "legacy" ? {} : { versionNegotiation: { mode: era === "modern" ? { pin: MODERN } : "auto" } },
+  );
+  await client.connect(
+    new StreamableHTTPClientTransport(new URL(`http://127.0.0.1:${port}/mcp`), { requestInit: { headers } }),
+  );
+  return client;
+}
 
 // --- stateless MCP over HTTP ------------------------------------------------
 
 let plain;
 before(async () => (plain = await listen({})));
-after(() => close(plain.server));
+after(() => close(plain.app));
 
 test("initialize answers 200 with no session header and issues no session id", async () => {
   const res = await send(plain.port, { headers: MCP_HEADERS, body: INIT });
@@ -89,12 +122,57 @@ test("concurrent requests are served independently", async () => {
   });
 });
 
-test("GET /mcp is 405 (no standalone stream in stateless mode); unknown paths 404; /healthz ok", async () => {
+test("GET/DELETE /mcp are 405 (no session streams), non-JSON POST 415, unknown paths 404, /healthz ok", async () => {
   assert.equal((await send(plain.port, { method: "GET", headers: MCP_HEADERS })).status, 405);
+  assert.equal((await send(plain.port, { method: "DELETE", headers: MCP_HEADERS })).status, 405);
+  const textPlain = await send(plain.port, { headers: { ...MCP_HEADERS, "Content-Type": "text/plain" }, body: "x" });
+  assert.equal(textPlain.status, 415);
   assert.equal((await send(plain.port, { path: "/nope", headers: MCP_HEADERS, body: INIT })).status, 404);
   const h = await send(plain.port, { method: "GET", path: "/healthz" });
   assert.equal(h.status, 200);
   assert.equal(h.body, "ok");
+});
+
+// --- 2026-07-28 (modern, stateless by design) --------------------------------
+
+test("2026-07-28: tools/list needs no initialize or session and carries a public cache hint", async () => {
+  const res = await send(plain.port, modern(20, "tools/list"));
+  assert.equal(res.status, 200);
+  assert.equal(res.headers["mcp-session-id"], undefined);
+  const { result } = rpc(res);
+  assert.ok(result.tools.some((t) => t.name === "alexa_list_routines"));
+  assert.ok(!result.tools.some((t) => t.name === "alexa_create_routine"));
+  // The catalog is the same for every caller and fixed for the process's life.
+  assert.equal(result.ttlMs, 60 * 60 * 1000);
+  assert.equal(result.cacheScope, "public");
+  // server/discover (what a 2026 client sends first) answers without a session too.
+  const discover = rpc(await send(plain.port, modern(21, "server/discover")));
+  assert.deepEqual(discover.result.supportedVersions, [MODERN]);
+  assert.equal(discover.result._meta["io.modelcontextprotocol/serverInfo"].name, "alexa-mcp");
+});
+
+test("2026-07-28: a Mcp-Method header that disagrees with the body is 400 / -32020", async () => {
+  const req = modern(22, "tools/list");
+  const res = await send(plain.port, { ...req, headers: { ...req.headers, "Mcp-Method": "prompts/list" } });
+  assert.equal(res.status, 400);
+  assert.equal(rpc(res).error.code, -32020);
+});
+
+test("the SDK client negotiates 2026-07-28 on its own, and a 2025-era client still works", async () => {
+  const auto = await sdkClient(plain.port);
+  try {
+    assert.equal(auto.getProtocolEra(), "modern");
+    assert.ok((await auto.listTools()).tools.length > 0);
+  } finally {
+    await auto.close();
+  }
+  const legacy = await sdkClient(plain.port, { era: "legacy" });
+  try {
+    assert.equal(legacy.getProtocolEra(), "legacy");
+    assert.ok((await legacy.listTools()).tools.length > 0);
+  } finally {
+    await legacy.close();
+  }
 });
 
 // --- DNS-rebinding guard ------------------------------------------------------
@@ -109,7 +187,7 @@ test("allowlist matching is literal, case-insensitive, and name:* allows any por
 });
 
 test("guard: allowed Host 200, foreign Host 421, bad Origin 403, /healthz stays open", async () => {
-  const { server, port } = await listen({ allowedHosts: ["alexa-mcp:8080"] });
+  const { app, port } = await listen({ allowedHosts: ["alexa-mcp:8080"] });
   try {
     const okRes = await send(port, { headers: { ...MCP_HEADERS, Host: "alexa-mcp:8080" }, body: INIT });
     assert.equal(okRes.status, 200);
@@ -127,8 +205,12 @@ test("guard: allowed Host 200, foreign Host 421, bad Origin 403, /healthz stays 
     assert.equal(sameOrigin.status, 200);
     const health = await send(port, { method: "GET", path: "/healthz", headers: { Host: "attacker.example.com" } });
     assert.equal(health.status, 200);
+    // The 2026-07-28 path sits behind the same guard.
+    const modernForeign = modern(30, "tools/list");
+    modernForeign.headers.Host = "attacker.example.com";
+    assert.equal((await send(port, modernForeign)).status, 421);
   } finally {
-    await close(server);
+    await close(app);
   }
 });
 
@@ -176,7 +258,7 @@ test("gate: missing, forged, expired, wrong-audience and HS256 assertions are 40
     keySet,
   );
   const logs = [];
-  const { server, port } = await listen({ identityGate, log: (m) => logs.push(m) });
+  const { app, port } = await listen({ identityGate, log: (m) => logs.push(m) });
   const call = (extra) => send(port, { headers: { ...MCP_HEADERS, ...extra }, body: INIT });
   try {
     assert.equal((await call({})).status, 401);
@@ -196,11 +278,26 @@ test("gate: missing, forged, expired, wrong-audience and HS256 assertions are 40
     // /healthz is never gated.
     assert.equal((await send(port, { method: "GET", path: "/healthz" })).status, 200);
 
+    // 2026-07-28 requests are gated the same way.
+    assert.equal((await send(port, modern(40, "tools/list"))).status, 401);
+    const m = modern(41, "tools/list");
+    const modernOk = await send(port, { ...m, headers: { ...m.headers, "X-Pomerium-Assertion": valid } });
+    assert.equal(modernOk.status, 200);
+    // The SDK client fails to connect without an assertion and works with one.
+    await assert.rejects(sdkClient(port));
+    const client = await sdkClient(port, { headers: { "X-Pomerium-Assertion": valid } });
+    try {
+      assert.equal(client.getProtocolEra(), "modern");
+      assert.ok((await client.listTools()).tools.length > 0);
+    } finally {
+      await client.close();
+    }
+
     // Rejections are logged with a reason, never with the token.
     assert.ok(logs.some((l) => /missing Pomerium assertion header/.test(l)));
     assert.ok(logs.some((l) => /invalid Pomerium assertion/.test(l)));
     assert.ok(!logs.some((l) => l.includes(valid.split(".")[2])));
   } finally {
-    await close(server);
+    await close(app);
   }
 });
