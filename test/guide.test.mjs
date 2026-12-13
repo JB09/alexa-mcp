@@ -7,6 +7,7 @@ test("the guide alexa_get_guide serves is docs/home-assistant-routines.md", asyn
   const guide = await readGuide();
   assert.ok(guide.startsWith("# Alexa routines for Home Assistant"), guide.slice(0, 60));
   assert.match(guide, /alexa_last_request:/);
+  assert.match(guide, /operations: \[\{type: "sceneActivate"\}\]/);
 });
 
 test("a missing guide file throws, so the tool can report it", async () => {
@@ -14,8 +15,9 @@ test("a missing guide file throws, so the tool can report it", async () => {
 });
 
 test("the server instructions stay short and point to alexa_get_guide", () => {
-  assert.ok(SERVER_INSTRUCTIONS.length < 1500, `${SERVER_INSTRUCTIONS.length} characters`);
+  assert.ok(SERVER_INSTRUCTIONS.length < 1000, `${SERVER_INSTRUCTIONS.length} characters`);
   assert.match(SERVER_INSTRUCTIONS, /alexa_get_guide/);
   assert.match(SERVER_INSTRUCTIONS, /turn on <scene name>/);
+  assert.match(SERVER_INSTRUCTIONS, /sceneActivate/);
   assert.match(SERVER_INSTRUCTIONS, /dryRun/);
 });

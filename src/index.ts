@@ -112,10 +112,10 @@ server.registerTool(
   {
     title: "Read the routines guide",
     description:
-      "Read-only, no Amazon call. The guide to Alexa routines that run or answer from Home " +
-      "Assistant scripts: exposing a script as a scene, the \"turn on <scene>\" routine, speaking " +
-      "an answer on the Echo that was asked, telling phrases apart in one script, measured " +
-      "timings, and testing from an MCP client. Read it before creating or changing such routines.",
+      "Read-only, no Amazon call. The guide to Alexa routines that run Home Assistant scripts: " +
+      "exposing a script as a scene, choosing the text command or a direct scene action, scene " +
+      "names Alexa misreads, answering on the Echo that was asked, telling phrases apart, timings " +
+      "and testing. Read it before creating or changing such routines.",
     inputSchema: z.object({}),
   },
   async () => {

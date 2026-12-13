@@ -20,9 +20,8 @@ export async function readGuide(url: URL = GUIDE_URL): Promise<string> {
  */
 export const SERVER_INSTRUCTIONS = [
   "alexa-mcp manages an Amazon Alexa account through Amazon's unofficial API: routines, smart-home devices and scenes, and Echo controls.",
-  "- Before creating or changing a routine that runs or answers from a Home Assistant script, call alexa_get_guide (read-only) and follow it.",
-  "- A routine runs a Home Assistant script through a scene: its action is {type: \"Alexa.TextCommand\", operationPayload: {text: \"turn on <scene name>\"}}, with the exact name of an entity that alexa_list_scenes lists with type \"SCENE\". Don't build Alexa.SmartHome.Batch actions: their payload is undocumented.",
-  "- Check new phrases against alexa_list_routines: a phrase another routine already uses conflicts.",
-  "- Preview a write with dryRun: true, and show the user the routine's name, phrases and action before writing. Write tools need confirm: true.",
-  "- A voice routine's text command runs on the Echo that was spoken to unless the action names a device or ALEXA_MCP_DEFAULT_DEVICE is set. Keep that default when the script speaks an answer.",
+  "- Before creating or changing a routine that runs a Home Assistant script (an Alexa scene), call alexa_get_guide (read-only) and follow it.",
+  "- Default action: {type: \"Alexa.TextCommand\", operationPayload: {text: \"turn on <scene name>\"}}, with the exact name of a type \"SCENE\" entity from alexa_list_scenes. A direct sceneActivate action is only for scripts that don't answer on the Echo that was asked, when Alexa misreads the text (see the guide).",
+  "- Check new phrases against alexa_list_routines: a phrase another routine uses conflicts.",
+  "- Preview writes with dryRun: true and show the user the routine's name, phrases and action first. Write tools need confirm: true.",
 ].join("\n");
