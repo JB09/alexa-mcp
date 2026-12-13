@@ -1,116 +1,133 @@
 # Alexa routines for Home Assistant: patterns and pitfalls
 
-A routine can run a Home Assistant script and even speak an answer from it, but Amazon's timing
-decides how reliably. This page covers the pattern that works, how to answer on the Echo that was
-asked, how one script can tell several phrases apart, and how to test it all from an MCP client.
-Measurements are from one household on 2026-12-12, with Alexa Media Player v5.24.1; Amazon's
-behavior can change. The server serves this page to Claude through the read-only `alexa_get_guide`
-tool, so edits here reach Claude with the next image.
+How an Alexa routine runs a Home Assistant script, answers on the Echo that was asked, and tells
+phrases apart. Measured in one household on 2026-12-12 with Alexa Media Player v5.24.1; Amazon's
+behavior can change. Claude reads this page through the read-only `alexa_get_guide` tool.
 
-## The basic pattern
+## Expose the script
 
-1. **Expose the script to Alexa.** Add it to `include_entities` under `alexa: smart_home:` in
-   `configuration.yaml`, with an `entity_config` name that no other Alexa device uses. The block has
-   no reload: restart Home Assistant, then run discovery. Check that `alexa_list_scenes` with
-   `type: "SCENE"` shows it.
-   - Discovery: "Alexa, discover devices", or `alexa_text_command` with `discover devices`. In
-     testing, Alexa Media Player's `alexa_media.discover_smart_home_devices` didn't make the new
-     scene appear within a minute; a voice discovery did. A second discovery started while one runs
-     fails with "Discovery could not be completed at this moment".
-2. **Create the routine.** Its phrases, and one action: the text command `turn on <scene name>`.
-   Alexa says nothing when it turns the scene on, so there's no extra "OK". Phrases are fixed: a
-   routine has no slots or wildcards, so a spoken number or choice can't reach the script.
-3. **Which Echo runs the command.** A voice routine's text command runs on the Echo you spoke to
-   by default (see the README). Keep it that way when the script answers: the command lands in that
-   Echo's voice history, so a command pinned to one Echo makes that Echo the "last called" one, and
-   the answer goes there instead of to the Echo that was asked.
+1. Add it to `include_entities` under `alexa: smart_home:` in `configuration.yaml`, with an
+   `entity_config` name that no other Alexa device uses (see [Scene names](#scene-names)). There
+   is no reload: restart Home Assistant.
+2. Discover with "Alexa, discover devices" or `alexa_text_command` `discover devices` (Alexa Media
+   Player's `alexa_media.discover_smart_home_devices` didn't work in testing). A second discovery
+   while one runs fails with "Discovery could not be completed". The scene shows up in
+   `alexa_list_scenes` (`type: "SCENE"`) within 1–2 minutes; a renamed scene keeps its id.
+3. Routine phrases are fixed: no slots or wildcards, so a spoken number or choice can't reach the
+   script.
+
+## Choose the routine's action
+
+| Script | `turn on <scene>` reaches the scene | Action |
+|---|---|---|
+| Answers on the Echo that was asked | Yes | Text command |
+| Answers on the Echo that was asked | No | Rename the scene, keep the text command |
+| Only acts, or speaks on a fixed Echo | Yes | Text command |
+| Only acts, or speaks on a fixed Echo | No | Rename the scene, or the direct scene action |
+
+**Text command** (default): `{type: "Alexa.TextCommand", operationPayload: {text: "turn on <scene
+name>"}}`. Alexa reads the text like speech, so it finds the scene by name and survives
+re-discovery. A voice routine runs it on the Echo you spoke to (see the README); keep that when the
+script answers, because the command also marks that Echo in Amazon's voice history.
+
+**Direct scene action**: `{type: "Alexa.SmartHome.Batch", operationPayload: {target: "<scene id
+from alexa_list_scenes>", operations: [{type: "sceneActivate"}]}}`. This is the shape the Alexa app
+stores (read an app-built routine with `alexa_get_routine`); the server fills in `customerId`,
+`locale` and the skill id. There is no text to misread and the script starts about 2 s sooner, but:
+
+- It names the scene by id: update the routine if the scene is ever re-discovered with a new id.
+- It starts the script before Home Assistant knows which Echo was asked. Never use it for a script
+  that answers on that Echo (see [Speaking an answer](#speaking-an-answer)).
+
+### Scene names
+
+A text command goes through the same language understanding as speech, so the scene name is just
+more words. Words that belong to Alexa's own features send the command there, and nothing reaches
+Home Assistant:
+
+| Text command | `alexa_get_activity` domain / intent | Result |
+|---|---|---|
+| `turn on Laundry Status` | `HomeAutomation` / `TurnOnApplianceIntent` | Script started 0.9 s later |
+| `turn on Harmony Pause` | `Global` / `PlayIntent` | Nothing |
+| `turn on Harmony Play` | `LaunchNativeAppIntent` | "I'm not quite sure how to help you with that." |
+| `turn on Self Destruct` (an Alexa Easter egg) | `NavigateIntent` | Same reply |
+
+- **Check before building the routine:** send `turn on <scene name>` with `alexa_text_command` and
+  read its entry (`utteranceType: ROUTINES_OR_TAP_TO_ALEXA`) with `alexa_get_activity`. Only
+  `HomeAutomation` / `TurnOnApplianceIntent` reached the scene. When it does, the script really runs.
+- **Keep out of names:** play, pause, resume, stop, skip, next, previous, shuffle, repeat, volume,
+  mute, open, launch, start, other words Alexa uses for media, apps, timers, alarms or calls, and
+  Alexa's own features and Easter eggs.
+- **The spoken phrase can be taken too:** "Alexa, pause the TV" went to Alexa's video features, not
+  to the device named "TV". Routine phrases are checked first, so give such a wording its own
+  routine.
 
 ## Speaking an answer
 
-A scene can't reply, so the script speaks through Alexa Media Player:
+A scene can't reply, so the script speaks with Alexa Media Player:
 `notify.alexa_media_last_called` with `data: {type: tts}` speaks on the Echo that was spoken to
-last.
+last. Alexa Media Player learns that Echo from Amazon's voice history, which reported it at once
+for some questions and 18 s late for another. `alexa_media.update_last_called` asks for a refresh
+but can't make Amazon faster.
 
-Alexa Media Player learns that Echo from Amazon's voice history, and Amazon's delay varies: on the
-same day the Echo showed up at once for two spoken questions, and only after 18 seconds for a
-third. `alexa_media.update_last_called` asks for a refresh, but it can't make Amazon faster.
-
-| Approach | When Amazon is quick | When Amazon lags | Trade-off |
+| Approach | Amazon quick | Amazon slow | Trade-off |
 |---|---|---|---|
 | Refresh, wait at most ~2 s, answer | ~7 s from question to answer | ~9 s | May answer on the Echo used before |
-| Refresh and wait until the Echo shows up (up to ~24 s) | ~7 s | 20 s or more | Right Echo, slow answer |
+| Refresh, wait for the Echo (up to ~24 s) | ~7 s | 20 s or more | Right Echo, slow answer |
 
-For quick questions (a status, a yes/no) the short wait is the better default.
+The short wait suits quick questions, and works with the text command: the script starts 3.7–4.8 s
+after the phrase, and the command marks the Echo. With the direct scene action the laundry script
+started 2.5 s after the phrase, its 2 s wait timed out, and it answered on the Echo from a request
+five minutes earlier; Amazon reported the right Echo 7.6 s after the phrase. A ~6 s wait would have
+caught that one, but is no faster than the text command and still fails when Amazon is slower.
 
 ## Telling phrases apart
 
-One script can serve several routines (for example "is the washer done", "is the dryer done", "is
-the laundry done") and still answer each differently, by reading what was said:
+One script can serve several routines ("is the washer done", "is the dryer done", "is the laundry
+done") and answer each differently by reading what was said:
 
-- Amazon records the spoken phrase on that Echo's voice history, a few seconds before the
-  routine's own `turn on <scene>` command.
-- `alexa_media.get_history_records` (with `entity_id` and `entries` in `data`, not as a target)
-  waits for Amazon and stores that Echo's newest entries, newest first, on its `history_records`
-  attribute: `timestamp`, `summary` (the words heard) and `response`. Entries without words (other
-  Echos that heard the wake word, and Alexa Media Player's own speech, whose summary is `,`) are
-  left out. The fetch covers only the account's last few entries, and took 0.33 to 0.44 s.
-- Alexa Media Player clears the attribute about 10 ms later, the next time the Echo's state is
-  written. Read it in the very next step.
+- Amazon records the phrase in that Echo's voice history a few seconds before the routine's own
+  `turn on <scene>`.
+- `alexa_media.get_history_records` (`entity_id` and `entries` in `data`, not as a target) stores
+  the Echo's newest entries, newest first, on its `history_records` attribute: `timestamp`,
+  `summary` (the words heard, without "Alexa") and `response`. Entries without words are left out.
+  It covers only the account's last few entries and took 0.33–0.44 s.
+- Alexa Media Player clears the attribute about 10 ms later: read it in the very next step.
+- Amazon sometimes records no words, and the phrase can arrive as late as the Echo, so keep a
+  fallback answer that covers every case. Each fetch stores the last few transcripts in Home
+  Assistant's history (10 days by default). Voice ID isn't passed on.
 
-Caveats:
-
-- Sometimes Amazon records no words for a request, and the phrase arrives as late as the Echo
-  (above). The script needs a fallback answer, such as one that covers every case.
-- Every fetch puts the last few transcripts into Home Assistant's history database (kept 10 days
-  by default).
-- Amazon's history knows who spoke (voice ID), but Alexa Media Player doesn't pass it on.
-
-The reusable helper script below returns `{echo, heard}`. It waits up to 24 s for the Echo, so use
-it where a slower answer is acceptable:
+A reusable helper that returns `{echo, heard}`. It waits up to 24 s for the Echo, so use it where a
+slow answer is acceptable:
 
 ```yaml
 alexa_last_request:
   alias: 'Alexa: last request'
   description: >-
-    For scripts that Alexa routines run as scenes. Finds the Echo that was just spoken to and what
-    was said to it, so one script can answer differently per phrase. Returns {echo, heard}: echo is
-    the Echo's media_player entity ('' if none was spoken to in the last 30 seconds), heard is Alexa's
-    transcription of the phrase ('' if Alexa didn't record it, which happens). Call it with response_variable,
-    passing the routine's own text command in ignore. Uses Alexa Media Player. Amazon can take up
-    to ~20 s to report a request, so this waits up to 24 s: fine for longer tasks, too slow for quick
-    answers. When Amazon is quick it adds about 0.4 s (0.7 s when nothing is heard).
+    Returns {echo, heard}: the Echo spoken to in the last 30 s ('' if none) and Alexa's transcription
+    of the phrase ('' if not recorded). Waits up to 24 s for Amazon. Call it with response_variable,
+    passing the routine's own text command in ignore.
   icon: mdi:account-voice
   mode: parallel
   max: 5
   fields:
     ignore:
-      description: >-
-        Phrases to skip, compared case-insensitively: the routine's own text command, e.g. "turn on
-        Laundry Status".
-      example: turn on Laundry Status
-      name: Ignore
+      description: Phrases to skip, case-insensitive, e.g. "turn on Laundry Status".
       selector:
         text:
           multiple: true
   sequence:
-  - note: The question was asked a few seconds before this run started.
-    variables:
+  - variables:
       heard: ''
       skip: |-
         {%- set i = ignore if ignore is defined else [] -%}
         {{ ([i] if i is string else i) | map('lower') | list }}
       started: '{{ now().timestamp() }}'
-  - note: >-
-      Amazon can take up to ~20 seconds to report a spoken request (18 s seen on 2026-12-12), so refresh
-      up to 6 times (about 24 seconds). It often passes at once.
+  - note: Amazon can take ~20 s to report a request, so refresh up to 6 times.
     repeat:
       sequence:
-      - note: >-
-          Which Echo was spoken to last can lag; ask Alexa Media Player to refresh it.
-        action: alexa_media.update_last_called
-      - note: >-
-          Done once the last-called Echo was spoken to within 30 seconds of this run starting.
-        wait_template: |-
+      - action: alexa_media.update_last_called
+      - wait_template: |-
           {%- set ts = states.media_player | selectattr('attributes.last_called', 'eq', true) | map(attribute='attributes.last_called_timestamp') | select('number') | list -%}
           {{ ts | count > 0 and (ts | max) / 1000 > started - 30 }}
         timeout:
@@ -121,24 +138,16 @@ alexa_last_request:
       echo: |-
         {%- set ts = states.media_player | selectattr('attributes.last_called', 'eq', true) | selectattr('attributes.last_called_timestamp', 'number') | list -%}
         {{ (ts | first).entity_id if ts and (ts | first).attributes.last_called_timestamp / 1000 > started - 30 else '' }}
-  - if:
-    - condition: template
-      value_template: '{{ echo != '''' }}'
+  - if: "{{ echo != '' }}"
     then:
-    - note: >-
-        Nothing heard can mean the read missed the stored records, so fetch and read once more. If
-        Alexa really didn't record the words, heard stays ''.
+    - note: Nothing heard can mean the read missed the stored records, so try twice.
       repeat:
         sequence:
-        - note: >-
-            Stores that Echo's newest records, newest first, on its history_records attribute. Alexa
-            Media Player clears them again about 10 ms later, so they are read in the very next step.
-          action: alexa_media.get_history_records
+        - action: alexa_media.get_history_records
           data:
             entity_id: '{{ echo }}'
             entries: 5
-        - note: >-
-            The newest phrase from the 20 seconds before this run, skipping the routine's own command.
+        - note: The newest phrase from the 20 s before this run. Read at once, it is cleared ~10 ms later.
           variables:
             heard: |-
               {%- set ns = namespace(text='') -%}
@@ -149,7 +158,7 @@ alexa_last_request:
               {%- endfor -%}
               {{ ns.text }}
         until:
-        - '{{ heard != '''' or repeat.index >= 2 }}'
+        - "{{ heard != '' or repeat.index >= 2 }}"
   - variables:
       result:
         echo: '{{ echo }}'
@@ -158,7 +167,8 @@ alexa_last_request:
     response_variable: result
 ```
 
-A caller passes the routine's own command to skip, then branches on what was heard:
+A caller skips its own command and branches on a keyword (test each phrase: "dry" also matches
+"laundry"):
 
 ```yaml
 sequence:
@@ -169,46 +179,40 @@ sequence:
   - action: notify.alexa_media_last_called
     data:
       message: >-
-        {% if 'wash' in request.heard %}…washer answer…{% elif 'dryer' in request.heard %}…dryer
-        answer…{% else %}…answer for both…{% endif %}
+        {% if 'wash' in request.heard %}…{% elif 'dryer' in request.heard %}…{% else %}…both…{% endif %}
       data:
         type: tts
 ```
 
-Match on a keyword rather than a whole phrase: `summary` is Alexa's transcription without "Alexa",
-e.g. "is the washer done". A keyword like "dry" can match other words ("laundry"); test each phrase.
-
 ## Measured timings
 
-Seconds after the question, from Alexa's activity history and Home Assistant traces (2026-12-12):
+Seconds after the spoken phrase (Alexa's activity history and Home Assistant traces, 2026-12-12):
 
 | Step | Seconds |
 |---|---|
-| The routine sends `turn on <scene>` | 2.8 to 4.1 |
-| Home Assistant starts the script | 3.7 to 4.8 |
-| The answer is spoken (Echo known at once) | 6.8 to 6.9 |
-| Home Assistant learns which Echo was asked | 0 (immediate) to 18.2 |
-| One `get_history_records` fetch | 0.33 to 0.44 |
+| The routine sends `turn on <scene>` | 2.8–4.1 |
+| The script starts: text command | 3.7–4.8 (0.9 after the command) |
+| The script starts: direct scene action | 2.3–2.5 |
+| The answer is spoken (Echo known at once) | 6.8–6.9 |
+| Home Assistant learns which Echo was asked | 0–18.2 |
+| One `get_history_records` fetch | 0.33–0.44 |
 
 ## Testing from an MCP client
 
-- `alexa_trigger_routine` runs a routine on a given Echo, and alexa-remote2 swaps the "Echo you
-  spoke to" placeholders for that Echo. No spoken phrase is recorded, and the time until the
-  routine's command runs varied from 2.5 to 36 seconds.
-- `alexa_text_command` with a routine phrase starts the routine, but its steps aimed at "the Echo
-  you spoke to" don't run: a typed command has no such Echo.
-- To imitate speech for phrase matching, type the phrase, then trigger the routine on the same
-  Echo. Because of the variable delay above, it often falls outside the phrase window; ask by voice
-  for a real test.
-- Read what happened with `alexa_get_activity`. Its `utteranceType` tells the entries apart:
-  `GENERAL` is speech (the words are in a `CUSTOMER_TRANSCRIPT` item), `DEVICE_ARBITRATION` is
-  another Echo that heard the wake word, `ROUTINES_OR_TAP_TO_ALEXA` is a routine's text command (or
-  a typed command), and `ROUTINES_3P` is Alexa Media Player speaking. Home Assistant's script
-  traces show the rest.
+- `alexa_trigger_routine` runs a routine on a given Echo (alexa-remote2 swaps the "Echo you spoke
+  to" placeholders for it). No phrase is recorded, and the routine's command ran 2.5–36 s later.
+- `alexa_text_command` with a routine phrase starts the routine, but its steps aimed at "the Echo you
+  spoke to" don't run.
+- To imitate speech for phrase matching, type the phrase, then trigger the routine on the same Echo.
+  The variable delay often misses the phrase window; ask by voice for a real test.
+- In `alexa_get_activity`, `utteranceType` is `GENERAL` for speech (words in a `CUSTOMER_TRANSCRIPT`
+  item), `DEVICE_ARBITRATION` for another Echo that heard the wake word,
+  `ROUTINES_OR_TAP_TO_ALEXA` for a routine's or typed command, and `ROUTINES_3P` for Alexa Media
+  Player speaking. Home Assistant's script traces show the rest.
 
 ## When a custom skill is better
 
-An Alexa custom skill, with Home Assistant's `intent_script` behind it, replies on the Echo that
-asked, takes slots ("how much time is left on {washer}"), and doesn't depend on the voice history
-at all. It needs a working skill in the Amazon developer console. A routine can still call it, with
-the text command `ask <invocation name> …`.
+An Alexa custom skill with Home Assistant's `intent_script` replies on the Echo that asked, takes
+slots ("how much time is left on {washer}") and doesn't need the voice history, but needs a working
+skill in the Amazon developer console. A routine can still call it with the text command
+`ask <invocation name> …`.

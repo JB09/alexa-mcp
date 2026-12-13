@@ -30,7 +30,8 @@ Alexa can't run a Home Assistant script directly, but it sees each script you ex
    shows up in `alexa_list_scenes` with `type: "SCENE"`.
 2. **An Alexa routine.** Several phrases, one action: the text command `turn on <scene name>`. A
    voice routine runs it on the Echo you spoke to. `alexa_list_routines` shows which phrases are
-   already taken.
+   already taken. If Alexa misreads the scene name and the script doesn't answer on the Echo that
+   was asked, the routine can activate the scene directly instead (see the guide below).
 3. **A spoken answer, if the script has one.** With
    [Alexa Media Player](https://github.com/alandtse/alexa_media_player), the script calls
    `alexa_media.update_last_called`, waits until it reports an Echo spoken to in the last few
@@ -40,9 +41,9 @@ For example, "is the washer done", "is the dryer done" and "is the laundry done"
 variants, can all run the scene *Laundry Status*: a script that reads the washer and dryer sensors
 and speaks the result on the Echo that was asked.
 
-[docs/home-assistant-routines.md](./docs/home-assistant-routines.md) has the details: answering on
-the Echo that was asked, telling phrases apart in one script, measured timings, and testing from an
-MCP client. Claude gets it from the server itself: when a client connects, the server sends a short
+[docs/home-assistant-routines.md](./docs/home-assistant-routines.md) has the details: choosing
+the routine's action, scene names Alexa misreads, answering on the Echo that was asked, telling
+phrases apart in one script, measured timings, and testing from an MCP client. Claude gets it from the server itself: when a client connects, the server sends a short
 version of these rules (MCP `instructions`) with a pointer to the read-only `alexa_get_guide` tool,
 which returns the whole guide. The guide is only loaded when Claude asks for it, so it costs nothing
 in conversations that don't build routines.
@@ -348,8 +349,10 @@ else its current one.
 `triggerUtterance` (one phrase) still works and is merged in front of `triggerUtterances`;
 phrases are trimmed and duplicates dropped. All phrases go into one voice trigger's `utterances`
 array (see [ARCHITECTURE.md](./ARCHITECTURE.md) — check this against a routine made in the app
-before enabling writes). Use `Alexa.TextCommand` with "turn on <scene name>" for HA scripts: that
-path is verified; the payload for direct `Alexa.SmartHome.Batch` actions is undocumented.
+before enabling writes). For HA scripts use `Alexa.TextCommand` with "turn on <scene name>" by
+default. A direct scene action, `{"type": "Alexa.SmartHome.Batch", "operationPayload": {"target":
+"<scene id>", "operations": [{"type": "sceneActivate"}]}}`, copies what the Alexa app stores and
+skips Alexa's reading of the text; the guide says when to use it.
 
 `alexa_update_routine` changes only what you pass. Leave out the trigger and every existing phrase
 is re-sent exactly as Amazon stored it; pass `triggerUtterances` and it **replaces** all of them
