@@ -545,3 +545,139 @@ test("an update without actions re-sends the stored Echo unchanged", async () =>
     assert.deepEqual(target(res), { serial: "base1", type: "DOT" });
   });
 });
+
+// Synthetic voice-person fixtures; never use IDs copied from an Amazon account.
+const PERSON_A = { id: "fake-person-a" };
+const PERSON_B = { id: "fake-person-b" };
+const writePayloads = (res) => res.body.triggerJsonList.map((t) => JSON.parse(JSON.parse(t).payload));
+const withPerson = (person = PERSON_A, encoded = false) => {
+  const r = storedRoutine();
+  r.triggers[0].payload.person = person;
+  if (encoded) r.triggers[0].payload = JSON.stringify(r.triggers[0].payload);
+  return r;
+};
+
+for (const triggerPersonId of [undefined, null, "fake-person-a"]) {
+  test(`create voice person ${String(triggerPersonId)}: double encoding and dryRun stay intact`, async () => {
+    const alexa = fakeAlexa({});
+    const res = await writeRoutine(alexa, { ...routineSpec, triggerPersonId, dryRun: true });
+    assert.deepEqual(writePayloads(res)[0].person, triggerPersonId == null ? null : PERSON_A);
+    assert.equal(res.body.triggerJson, res.body.triggerJsonList[0]);
+    assert.equal(Object.hasOwn(res.body, "personId"), false, "do not invent an unverified top-level write field");
+    assert.equal(res.dryRun, true);
+    assert.ok(alexa.calls.every((c) => c.path === "/api/behaviors/operation/validate"));
+  });
+}
+
+for (const encoded of [false, true]) {
+  for (const changePhrases of [false, true]) {
+    for (const triggerPersonId of [undefined, null, "fake-person-b"]) {
+      test(`update person: encoded=${encoded}, new phrases=${changePhrases}, ID=${String(triggerPersonId)}`, async () => {
+        const r = withPerson(PERSON_A, encoded);
+        const before = structuredClone(r);
+        const alexa = fakeAlexaWithRoutine(r);
+        const res = await updateRoutine(alexa, r.automationId, {
+          ...(triggerPersonId === undefined ? {} : { triggerPersonId }),
+          ...(changePhrases ? { trigger: { kind: "utterance", utterance: "new phrase", utterances: ["new phrase", "another phrase"] } } : {}),
+          dryRun: true,
+        });
+        const p = writePayloads(res)[0];
+        assert.deepEqual(p.person, triggerPersonId === undefined ? PERSON_A : triggerPersonId === null ? null : PERSON_B);
+        assert.deepEqual(p.utterances, changePhrases ? ["new phrase", "another phrase"] : ["lights on", "turn the lights on"]);
+        assert.equal(res.body.name, before.name);
+        assert.equal(res.body.status, before.status);
+        assert.deepEqual(r, before, "no mutation of the read object");
+        assert.ok(alexa.calls.every((c) => c.path === "/api/behaviors/operation/validate"));
+      });
+    }
+  }
+}
+
+test("adding phrases preserves a complete common person object across multiple triggers", async () => {
+  const r = twoTriggerRoutine();
+  const person = { ...PERSON_A, extra: "synthetic-metadata" };
+  r.triggers.forEach((t) => { t.payload.person = { ...person }; });
+  const res = await updateRoutine(fakeAlexaWithRoutine(r), r.automationId, { trigger: VOICE, dryRun: true });
+  assert.deepEqual(writePayloads(res)[0].person, person);
+});
+
+test("person-only update retains all triggers and their unrelated payload fields", async () => {
+  for (const triggerPersonId of [null, "fake-person-b"]) {
+    const r = twoTriggerRoutine();
+    r.triggers.forEach((t) => { t.payload.person = PERSON_A; });
+    const res = await updateRoutine(fakeAlexaWithRoutine(r), r.automationId, { triggerPersonId, dryRun: true });
+    assert.equal(res.body.triggerJsonList.length, 2);
+    writePayloads(res).forEach((p, i) => assert.deepEqual(p, { ...r.triggers[i].payload, person: triggerPersonId === null ? null : PERSON_B }));
+  }
+});
+
+test("omitted person stays unbound when changing an unbound routine's phrases", async () => {
+  for (const person of [undefined, null]) {
+    const r = withPerson(person);
+    if (person === undefined) delete r.triggers[0].payload.person;
+    const res = await updateRoutine(fakeAlexaWithRoutine(r), r.automationId, { trigger: VOICE, dryRun: true });
+    assert.equal(writePayloads(res)[0].person, null);
+  }
+});
+
+test("different person bindings fail before validation/writes, but untouched triggers remain safe", async () => {
+  for (const second of [PERSON_B, null]) {
+    const r = twoTriggerRoutine();
+    r.triggers[0].payload.person = PERSON_A;
+    r.triggers[1].payload.person = second;
+    for (const opts of [{ trigger: VOICE }, { triggerPersonId: null }, { triggerPersonId: "fake-person-b" }, { trigger: VOICE, triggerPersonId: "fake-person-b" }]) {
+      const alexa = fakeAlexaWithRoutine(r);
+      await assert.rejects(updateRoutine(alexa, r.automationId, { ...opts, dryRun: true }), /different person bindings/);
+      assert.equal(alexa.calls.length, 0);
+    }
+    const res = await updateRoutine(fakeAlexaWithRoutine(r), r.automationId, { name: "Renamed", dryRun: true });
+    assert.deepEqual(writePayloads(res).map((p) => p.person), [PERSON_A, second]);
+  }
+});
+
+test("time triggers reject person parameters, including null and existing bindings", async () => {
+  for (const triggerPersonId of [null, "fake-person-a"]) {
+    const create = fakeAlexa({});
+    await assert.rejects(writeRoutine(create, { ...routineSpec, trigger: SCHEDULE, triggerPersonId, dryRun: true }), /voice trigger/);
+    assert.equal(create.calls.length, 0);
+    const r = storedRoutine();
+    r.triggers = [buildTrigger(SCHEDULE, ctx)];
+    for (const extra of [{}, { trigger: SCHEDULE }]) {
+      const alexa = fakeAlexaWithRoutine(r);
+      await assert.rejects(updateRoutine(alexa, r.automationId, { ...extra, triggerPersonId, dryRun: true }), /voice triggers|schedule/);
+      assert.equal(alexa.calls.length, 0);
+    }
+  }
+  const r = withPerson();
+  await assert.rejects(updateRoutine(fakeAlexaWithRoutine(r), r.automationId, { trigger: SCHEDULE, dryRun: true }), /person binding.*schedule/);
+  const mixed = withPerson();
+  mixed.triggers.push(buildTrigger(SCHEDULE, ctx));
+  await assert.rejects(updateRoutine(fakeAlexaWithRoutine(mixed), mixed.automationId, { triggerPersonId: null, dryRun: true }), /only voice triggers/);
+  const unbound = storedRoutine();
+  const res = await updateRoutine(fakeAlexaWithRoutine(unbound), unbound.automationId, { trigger: SCHEDULE, dryRun: true });
+  assert.equal(JSON.parse(res.body.triggerJson).type, "AbsoluteTimeSchedule");
+});
+
+test("invalid person IDs and malformed existing voice payloads fail closed", async () => {
+  for (const triggerPersonId of ["", "  "]) {
+    await assert.rejects(writeRoutine(fakeAlexa({}), { ...routineSpec, triggerPersonId, dryRun: true }), /non-empty ID/);
+  }
+  for (const payload of ["invalid-json", "null", null, { person: "unknown-format" }, { person: { id: "" } }]) {
+    const r = storedRoutine();
+    r.triggers[0].payload = payload;
+    const alexa = fakeAlexaWithRoutine(r);
+    await assert.rejects(updateRoutine(alexa, r.automationId, { trigger: VOICE, dryRun: true }), /Cannot preserve person/);
+    assert.equal(alexa.calls.length, 0);
+  }
+});
+
+test("listing exposes each voice trigger's person ID, preserving ambiguous associations", async () => {
+  const { routineTriggerPersons } = await import("../dist/routines.js");
+  const r = twoTriggerRoutine();
+  r.triggers[0].payload.person = PERSON_A;
+  r.triggers[1].payload = JSON.stringify({ ...r.triggers[1].payload, person: PERSON_B });
+  r.triggers.push(buildTrigger(SCHEDULE, ctx));
+  assert.deepEqual(routineTriggerPersons(r), [{ triggerIndex: 0, personId: "fake-person-a" }, { triggerIndex: 1, personId: "fake-person-b" }]);
+  assert.deepEqual(routineTriggerPersons(storedRoutine()), [{ triggerIndex: 0, personId: null }]);
+  assert.deepEqual(routineTriggerPersons({ triggers: [buildTrigger(SCHEDULE, ctx)] }), []);
+});

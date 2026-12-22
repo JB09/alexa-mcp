@@ -277,7 +277,8 @@ opt-in label) or `docker compose pull && docker compose up -d`.
 |---|---|---|
 | `alexa_list_devices` | Registered Echos / apps / Fire TVs | no |
 | `alexa_get_guide` | The routines guide ([docs/home-assistant-routines.md](./docs/home-assistant-routines.md)), for building routines that run or answer from Home Assistant scripts. No Amazon call | no |
-| `alexa_list_routines` | All routines: id, name, status, `phrases` (every voice phrase), raw triggers | no |
+| `alexa_list_routines` | All routines: id, name, status, `phrases` (every voice phrase), `triggerPersons` (person IDs per voice trigger), raw triggers | no |
+| `alexa_list_persons` | Household people (adults/children) with `personId`, name, type and voice-profile status — the IDs `triggerPersonId` takes | no |
 | `alexa_get_routine` | One routine as raw JSON (incl. action sequence) | no |
 | `alexa_list_scenes` | Smart-home entities with name, `type` and id. `type` is Amazon's category: `SCENE`, `GROUP`, `APPLIANCE` (one device) or `VIRTUALGROUP` (Amazon's automatic groups such as "Lights"). `type: "SCENE"` lists only scenes | no |
 | `alexa_get_activity` | Activity history (customer-history-records) | no |
@@ -359,6 +360,32 @@ is re-sent exactly as Amazon stored it; pass `triggerUtterances` and it **replac
 (so to add a phrase, read the current `phrases` from `alexa_list_routines` and send the full
 list). Leave out `actions`, `name` or `status` and they are kept — an update never re-enables a
 routine you disabled.
+
+### Voice-person binding
+
+`alexa_create_routine` and `alexa_update_routine` accept optional
+`triggerPersonId` (a non-empty string or `null`) for **voice triggers only**.
+Look up person IDs with `alexa_list_persons`; Alexa can only recognize people with
+`voiceEnrolled: true`. `alexa_list_routines` shows which person each routine's voice
+phrases are bound to, as `triggerPersons` (for example
+`[{"triggerIndex":0,"personId":"fake-person-a"}]`; unbound phrases have `personId: null`).
+IDs are private account data: do not paste real ones into issues, logs, or examples.
+
+- **Create:** an ID binds the phrases to that person; omitted or `null` leaves them unbound.
+- **Update:** omitted keeps the current person, even when phrases change; `null` removes it
+  and an ID replaces it.
+- **Voice phrases only:** a time trigger can't take a person. To switch a bound routine to a
+  schedule, clear the person in a separate update first.
+- Details, including the cases the tools refuse, are in [ARCHITECTURE.md](./ARCHITECTURE.md).
+
+Read-only comparison on **amazon.de / de-DE (2026-12-22)** confirmed the trigger
+format above. It also showed a top-level read-side `person` object, but no
+`personId` field. Whether an additional top-level write field is required remains
+unverified; none is invented here. An authenticated create `dryRun` succeeded, including
+action validation, without saving a routine. Live create/update round-trips and recognition
+of the selected speaker have **not** been tested. See [ARCHITECTURE.md](./ARCHITECTURE.md).
+`dryRun` still validates actions but does not save a routine; it can contain private
+IDs, so redact previews before sharing them.
 
 Write tools are only registered when `ALEXA_MCP_ALLOW_WRITE=1`, and each destructive call also
 requires an explicit `confirm: true` argument.

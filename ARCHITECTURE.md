@@ -172,6 +172,47 @@ strings** with different key names (from the app's `Automation.serialize()`):
 }
 ```
 
+#### Voice-person trigger format
+
+Read-only MCP inspection on **amazon.de / de-DE, 2026-12-22** compared a
+person-bound voice routine with an unbound voice routine:
+
+- Bound `CustomUtterance.payload.person`: `{"id":"fake-person-a"}` (fictional ID).
+- Unbound comparison: `payload.person` was absent. The existing create API uses
+  `null`, which remains the default; no new unbound encoding is introduced.
+- Bound read-side top-level `person` was an object with `@type`, `id`, and nullable
+  `firstName`, `lastName`, `givenName`, `personType`; the unbound routine had `person: null`.
+  The top-level person ID matched the trigger person ID. Neither read object contained `personId`.
+
+The `personId` entry in the optional write-body fields above comes from the earlier
+serializer documentation, **not** from a verified voice-person write. This change
+writes only the observed trigger payload structure; it does not infer a top-level
+write field from the read object. Listing people: the Alexa app's routine "who" picker sends the GraphQL query
+`NodeJSBehaviorsReactNative_listProfiles` as `POST /api/profile/graphql` (found in the app's
+Hermes bundle). Its `account.profiles[].personId` is the `amzn1.actor.person.did.*` ID voice
+triggers store; `alexa_list_persons` returns it with name, `profileType` and voice enrollment.
+(`/alexa-privacy/apd/rvh/persons-in-household` and voice history use the different
+`amzn1.actor.person.oid.*` form, which routines do not store.)
+
+Live round-trip (amazon.de, 2026-12-22): a routine created with only the trigger
+`person: {id}` read back with that ID in its trigger, and Amazon filled the read-side
+top-level `person` itself shortly afterwards, so no top-level `personId` is sent. The Alexa
+app showed the right person and the voice test triggered the routine. No other region was
+inspected.
+
+Tool parameter `triggerPersonId` is optional and nullable. Create maps a string to
+`payload.person = {id}` and omission/null to `null`. Update preserves the complete
+existing person object when omitted, even when rebuilding phrases; explicit null
+clears it, and a string replaces it. Person-only updates patch existing voice
+payloads without rebuilding their phrases. Distinct bindings (including null vs
+bound), malformed stored person payloads, and person/schedule combinations fail
+closed when changing triggers/person. Untouched triggers keep their stored payloads.
+`alexa_list_routines.triggerPersons` exposes `{triggerIndex, personId}` per voice
+trigger, retaining associations rather than guessing one person for a mixed routine.
+
+The existing `dryRun`, `confirm:true`, and `ALEXA_MCP_ALLOW_WRITE=1` gates remain.
+Offline tests use fictional IDs; never commit raw account responses or credentials.
+
 - `trigger.serialize()` → `{"@type":"com.amazon.alexa.behaviors.model.Trigger","id":null,"skillId","type","payload"}`
   where **`payload` is itself a JSON STRING** (double-encoded). For a CustomUtterance trigger the
   decoded payload is `{"@type":"…CustomUtteranceTriggerPayload","locale","marketplaceId","utterance","utterances","customerId","person"}`.

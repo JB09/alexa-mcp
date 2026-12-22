@@ -147,3 +147,33 @@ test("routine writes refuse trigger fields they would otherwise drop, before any
     assert.match(create.content.map((x) => x.text).join(" "), /contain no words/);
   });
 });
+
+for (const era of Object.keys(ERAS)) {
+  test(`${era}: person parameter schema and schedule conflicts preserve write guards`, async () => {
+    const tools = await listTools(era);
+    for (const name of ["alexa_create_routine", "alexa_update_routine"]) {
+      const schema = tools[name].inputSchema;
+      assert.ok(schema.properties.triggerPersonId);
+      assert.ok(!schema.required.includes("triggerPersonId"));
+      await withClient(era, async (c) => {
+        const base = name === "alexa_create_routine"
+          ? { name: "Synthetic", actions: [{ type: "Alexa.TextCommand", operationPayload: { text: "what time is it" } }] }
+          : { automationId: "fake-routine" };
+        for (const triggerPersonId of [null, "fake-person-a"]) {
+          const res = await c.callTool({ name, arguments: { ...base, triggerPersonId, triggerTime: "09:00", confirm: true, dryRun: true } });
+          assert.ok(res.isError);
+          assert.match(res.content[0].text, /triggerPersonId.*voice trigger/);
+          assert.doesNotMatch(res.content[0].text, /No Alexa auth found/);
+        }
+        for (const triggerPersonId of ["", " ", 42, {}]) {
+          const res = await c.callTool({ name, arguments: { ...base, triggerUtterance: "synthetic phrase", triggerPersonId, confirm: true, dryRun: true } }).catch(() => ({ isError: true }));
+          assert.ok(res.isError);
+        }
+        for (const confirm of [undefined, false]) {
+          const res = await c.callTool({ name, arguments: { ...base, triggerUtterance: "synthetic phrase", triggerPersonId: "fake-person-a", dryRun: true, ...(confirm === undefined ? {} : { confirm }) } }).catch(() => ({ isError: true }));
+          assert.ok(res.isError);
+        }
+      });
+    }
+  });
+}
