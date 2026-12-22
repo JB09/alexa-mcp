@@ -365,23 +365,18 @@ routine you disabled.
 
 `alexa_create_routine` and `alexa_update_routine` accept optional
 `triggerPersonId` (a non-empty string or `null`) for **voice triggers only**.
-Find an existing voice-person ID with `alexa_list_routines`: each routine includes
-`triggerPersons`, e.g. `[{"triggerIndex":0,"personId":"fake-person-a"}]`.
-Indexes refer to its raw `triggers` array; unbound voice triggers have `personId: null`,
-and routines without voice triggers have an empty list. IDs are private account data:
-do not paste real ones into issues, logs, or examples.
+Look up person IDs with `alexa_list_persons`; Alexa can only recognize people with
+`voiceEnrolled: true`. `alexa_list_routines` shows which person each routine's voice
+phrases are bound to, as `triggerPersons` (for example
+`[{"triggerIndex":0,"personId":"fake-person-a"}]`; unbound phrases have `personId: null`).
+IDs are private account data: do not paste real ones into issues, logs, or examples.
 
-- **Create:** omitted or `null` keeps `payload.person: null`; an ID writes
-  `payload.person: {"id":"fake-person-a"}` (the example ID is fictional).
-- **Update:** omitted preserves the existing person, **including when phrases change**.
-  `null` removes the binding; an ID replaces it even without new phrases.
-  Person-only edits keep all phrases and unrelated trigger payload fields.
-- Replacing phrases or a person on triggers with different bindings (including
-  bound versus unbound) is refused as ambiguous. Unchanged triggers can still be
-  preserved by a name/action/status-only update.
-- `triggerPersonId` with a time trigger is an error, even when `null`. Switching
-  a bound voice routine to a schedule also fails rather than silently dropping
-  the binding: clear it in a separate voice update first.
+- **Create:** an ID binds the phrases to that person; omitted or `null` leaves them unbound.
+- **Update:** omitted keeps the current person, even when phrases change; `null` removes it
+  and an ID replaces it.
+- **Voice phrases only:** a time trigger can't take a person. To switch a bound routine to a
+  schedule, clear the person in a separate update first.
+- Details, including the cases the tools refuse, are in [ARCHITECTURE.md](./ARCHITECTURE.md).
 
 Read-only comparison on **amazon.de / de-DE (2026-12-22)** confirmed the trigger
 format above. It also showed a top-level read-side `person` object, but no
