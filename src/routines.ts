@@ -1,4 +1,5 @@
 import type AlexaRemote from "alexa-remote2";
+import { isDeepStrictEqual } from "node:util";
 import { configuredDefaultDevice, findDevice, pickDefaultEcho } from "./util.js";
 
 /**
@@ -208,6 +209,50 @@ export function routinePhrases(routine: any): string[] {
   }
   return normalizeUtterances(...parts);
 }
+
+/** Voice-person IDs with their trigger index; no top-level owner/person inference. */
+export function routineTriggerPersons(routine: any): { triggerIndex: number; personId: string | null }[] {
+  return (routine?.triggers ?? []).flatMap((t: any, triggerIndex: number) => {
+    if (t?.type !== "CustomUtterance") return [];
+    const id = triggerPayload(t)?.person?.id;
+    return [{ triggerIndex, personId: typeof id === "string" && id.trim() ? id : null }];
+  });
+}
+
+type TriggerPerson = Record<string, unknown> & { id: string };
+
+function requestedPerson(id: string | null): TriggerPerson | null {
+  if (id === null) return null;
+  if (typeof id !== "string" || !id.trim()) throw new Error("triggerPersonId must be a non-empty ID or null.");
+  return { id };
+}
+
+/** Fail closed when changing a binding: malformed payloads must not become unbound. */
+function storedPerson(t: any): TriggerPerson | null {
+  let p = t?.payload;
+  if (typeof p === "string") {
+    try { p = JSON.parse(p); } catch { throw new Error("Cannot preserve person: invalid voice trigger payload."); }
+  }
+  if (!p || typeof p !== "object" || Array.isArray(p)) {
+    throw new Error("Cannot preserve person: invalid voice trigger payload.");
+  }
+  if (p.person == null) return null;
+  if (typeof p.person !== "object" || Array.isArray(p.person) ||
+      typeof p.person.id !== "string" || !p.person.id.trim()) {
+    throw new Error("Cannot preserve person: unsupported voice trigger person format.");
+  }
+  return p.person;
+}
+
+/** Resolve a replacement only when all old voice triggers have the same binding. */
+function commonPerson(routine: any): TriggerPerson | null {
+  const people = (routine.triggers ?? []).filter((t: any) => t?.type === "CustomUtterance").map(storedPerson);
+  if (people.some((p: TriggerPerson | null) => !isDeepStrictEqual(p, people[0]))) {
+    throw new Error("Voice triggers have different person bindings; cannot unambiguously replace phrases or person. Edit them separately in the Alexa app.");
+  }
+  return people[0] ?? null;
+}
+
 export interface ScheduleTrigger {
   kind: "schedule";
   time: string;          // "HH:MM"
@@ -217,7 +262,8 @@ export interface ScheduleTrigger {
 export type TriggerSpec = UtteranceTrigger | ScheduleTrigger;
 
 /** Builds a trigger object with its double-encoded `payload` string. */
-export function buildTrigger(spec: TriggerSpec, ctx: AccountContext): any {
+export function buildTrigger(spec: TriggerSpec, ctx: AccountContext, person: TriggerPerson | null = null): any {
+  if (spec.kind !== "utterance" && person !== null) throw new Error("A person binding requires a voice trigger, not a schedule.");
   if (spec.kind === "utterance") {
     // One trigger carrying every phrase in `utterances`, primary phrase first in
     // both fields — the shape Amazon's documented Automation API uses for a
@@ -232,7 +278,7 @@ export function buildTrigger(spec: TriggerSpec, ctx: AccountContext): any {
       utterance: utterances[0],
       utterances,
       customerId: ctx.customerId,
-      person: null,
+      person,
     };
     return { "@type": T_JAVA, id: null, skillId: null, type: "CustomUtterance", payload: JSON.stringify(payload) };
   }
@@ -296,6 +342,7 @@ export async function writeRoutine(
   opts: {
     name: string;
     trigger: TriggerSpec;
+    triggerPersonId?: string | null;
     actions: ActionSpec[];
     status?: "ENABLED" | "DISABLED";
     behaviorId?: string; // present => update (PUT), absent => create (POST)
@@ -306,7 +353,11 @@ export async function writeRoutine(
   const ctx = opts.ctx ?? (await accountContext(alexa));
   if (!ctx.customerId) throw new Error("Could not resolve customerId from the account.");
 
-  const trigger = buildTrigger(opts.trigger, ctx);
+  if (opts.trigger.kind !== "utterance" && opts.triggerPersonId !== undefined) {
+    throw new Error("triggerPersonId requires a voice trigger, not a schedule (even when null).");
+  }
+  const trigger = buildTrigger(opts.trigger, ctx,
+    opts.triggerPersonId === undefined ? null : requestedPerson(opts.triggerPersonId));
   const voice = opts.trigger.kind === "utterance";
   const sequence = buildSequence(await buildActionNodes(alexa, opts.actions, ctx, voice));
   const body = buildBody({ name: opts.name, status: opts.status ?? "ENABLED", trigger, sequence, behaviorId: opts.behaviorId });
@@ -394,7 +445,10 @@ function assertWriteAccepted(res: any): void {
  *  - actions omitted  -> the existing action tree is re-validated and re-sent;
  *  - name / status omitted -> unchanged (an update never re-enables a routine
  *                        you disabled unless you ask).
- * A given trigger REPLACES all existing triggers. dryRun returns the body unsent.
+ * A given trigger REPLACES all existing triggers, preserving their common person.
+ * triggerPersonId omitted keeps it, null clears it, a string replaces it.
+ * Ambiguous bindings and person/schedule combinations fail closed.
+ * dryRun returns the body unsent.
  */
 export async function updateRoutine(
   alexa: AlexaRemote,
@@ -402,6 +456,7 @@ export async function updateRoutine(
   opts: {
     name?: string;
     trigger?: TriggerSpec;
+    triggerPersonId?: string | null;
     actions?: ActionSpec[];
     status?: "ENABLED" | "DISABLED";
     dryRun?: boolean;
@@ -411,9 +466,24 @@ export async function updateRoutine(
   const ctx = await accountContext(alexa);
   if (!ctx.customerId) throw new Error("Could not resolve customerId from the account.");
 
-  const triggerJsons = opts.trigger
-    ? [JSON.stringify(buildTrigger(opts.trigger, ctx))]
-    : encodeExistingTriggers(r);
+  let triggerJsons: string[];
+  if (opts.trigger || opts.triggerPersonId !== undefined) {
+    const previousPerson = commonPerson(r);
+    if (opts.trigger?.kind === "schedule" && (opts.triggerPersonId !== undefined || previousPerson !== null)) {
+      throw new Error("A person binding cannot be combined with a schedule. Clear the voice binding in a separate update first; omit triggerPersonId for schedules.");
+    }
+    if (!opts.trigger && !isVoiceRoutine(r)) {
+      throw new Error("triggerPersonId requires a routine with only voice triggers.");
+    }
+    const person = opts.triggerPersonId === undefined ? previousPerson : requestedPerson(opts.triggerPersonId);
+    triggerJsons = opts.trigger
+      ? [JSON.stringify(buildTrigger(opts.trigger, ctx, person))]
+      : encodeExistingTriggers({ ...r, triggers: r.triggers.map((t: any) => ({
+        ...t, payload: { ...triggerPayload(t), person },
+      })) });
+  } else {
+    triggerJsons = encodeExistingTriggers(r);
+  }
   // The trigger the routine will have decides whether it has an Echo you spoke to.
   const voice = opts.trigger ? opts.trigger.kind === "utterance" : isVoiceRoutine(r);
   const sequence = opts.actions?.length

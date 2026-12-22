@@ -24,6 +24,7 @@ import {
   setRoutineEnabled,
   renameRoutine,
   routinePhrases,
+  routineTriggerPersons,
   normalizeUtterances,
   type TriggerSpec,
 } from "./routines.js";
@@ -158,7 +159,8 @@ server.registerTool(
     title: "List Alexa routines",
     description:
       "All routines: automationId, name, status, phrases (every voice phrase that triggers it, " +
-      "however Amazon stores them) and raw triggers. Use this to identify a routine (e.g. a " +
+      "however Amazon stores them), triggerPersons (triggerIndex/personId), and raw triggers. " +
+      "Use this to identify a routine (e.g. a " +
       "scheduled one that fires an unexpected scene) or to find which routine owns a phrase.",
     inputSchema: z.object({ limit: z.number().int().positive().max(5000).optional() }),
   },
@@ -171,6 +173,7 @@ server.registerTool(
         name: r.name,
         status: r.status,
         phrases: routinePhrases(r),
+        triggerPersons: routineTriggerPersons(r),
         triggers: (r.triggers ?? []).map((t: any) => ({
           type: t?.type,
           payload: t?.payload,
@@ -661,6 +664,7 @@ if (ALLOW_WRITE) {
   const triggerShape = {
     triggerUtterance: z.string().optional(),
     triggerUtterances: z.array(z.string().min(1)).min(1).optional(),
+    triggerPersonId: z.string().trim().min(1).nullable().optional(),
     triggerTime: z.string().optional(),
     triggerDays: z.array(z.string()).optional(),
     triggerTimeZone: z.string().optional(),
@@ -696,6 +700,8 @@ if (ALLOW_WRITE) {
   const triggerProblem = (a: any): string | null => {
     const phrasesGiven = a.triggerUtterance !== undefined || a.triggerUtterances !== undefined;
     const phrases = normalizeUtterances(a.triggerUtterance, a.triggerUtterances);
+    if (a.triggerPersonId !== undefined && a.triggerTime !== undefined)
+      return "triggerPersonId requires a voice trigger, not triggerTime (even when null).";
     if (phrasesGiven && !phrases.length) return "triggerUtterance(s) contain no words.";
     if (phrases.length && a.triggerTime) return "Give voice phrases or triggerTime, not both.";
     if ((a.triggerDays !== undefined || a.triggerTimeZone !== undefined) && !a.triggerTime)
@@ -721,6 +727,8 @@ if (ALLOW_WRITE) {
         "Echo; ALEXA_MCP_DEFAULT_DEVICE, if set, replaces both. deviceType/deviceSerialNumber/" +
         "locale/customerId are filled in. Check " +
         "alexa_list_routines first: a phrase already used by another routine conflicts. " +
+        "triggerPersonId optionally binds a voice trigger to a person ID from alexa_list_routines; " +
+        "omitted or null means unbound on create. Not supported with a time trigger. " +
         "dryRun returns the body without sending it. Requires confirm:true.",
       inputSchema: routineWriteShape,
     },
@@ -734,6 +742,7 @@ if (ALLOW_WRITE) {
         const res: any = await writeRoutine(alexa, {
           name: a.name,
           trigger,
+          triggerPersonId: a.triggerPersonId,
           actions: a.actions as any,
           status: a.status,
           dryRun: a.dryRun,
@@ -755,7 +764,10 @@ if (ALLOW_WRITE) {
         "trigger to keep ALL existing phrases exactly as stored; a trigger you pass " +
         "(triggerUtterances, triggerUtterance or triggerTime) REPLACES every existing trigger, so " +
         "to add a phrase send the full list (read it from alexa_list_routines). Omitted actions, " +
-        "name and status are kept too. Same action shape as alexa_create_routine. dryRun returns " +
+        "name and status are kept too. Omit triggerPersonId to preserve the person even with new " +
+        "phrases; null clears it, a string replaces it (also without new phrases). Different " +
+        "existing person bindings are ambiguous and cannot be replaced. No person with schedules. " +
+        "Same action shape as alexa_create_routine. dryRun returns " +
         "the body without sending it. Requires confirm:true.",
       inputSchema: z.object({
         automationId: z.string(),
@@ -775,6 +787,7 @@ if (ALLOW_WRITE) {
         const res: any = await updateRoutine(alexa, a.automationId, {
           name: a.name,
           trigger: buildTriggerSpec(a) ?? undefined,
+          triggerPersonId: a.triggerPersonId,
           actions: a.actions as any,
           status: a.status,
           dryRun: a.dryRun,
