@@ -278,6 +278,7 @@ opt-in label) or `docker compose pull && docker compose up -d`.
 | `alexa_list_devices` | Registered Echos / apps / Fire TVs | no |
 | `alexa_get_guide` | The routines guide ([docs/home-assistant-routines.md](./docs/home-assistant-routines.md)), for building routines that run or answer from Home Assistant scripts. No Amazon call | no |
 | `alexa_list_routines` | All routines: id, name, status, `phrases` (every voice phrase), `triggerPersons` (person IDs per voice trigger), raw triggers | no |
+| `alexa_list_persons` | Household people (adults/children) with `personId`, name, type and voice-profile status — the IDs `triggerPersonId` takes | no |
 | `alexa_get_routine` | One routine as raw JSON (incl. action sequence) | no |
 | `alexa_list_scenes` | Smart-home entities with name, `type` and id. `type` is Amazon's category: `SCENE`, `GROUP`, `APPLIANCE` (one device) or `VIRTUALGROUP` (Amazon's automatic groups such as "Lights"). `type: "SCENE"` lists only scenes | no |
 | `alexa_get_activity` | Activity history (customer-history-records) | no |

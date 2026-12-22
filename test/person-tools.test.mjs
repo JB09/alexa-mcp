@@ -15,6 +15,20 @@ writeFileSync(process.env.ALEXA_MCP_AUTH_PATH, '{"synthetic":true}', { mode: 0o6
 const { createServer } = await import("../dist/index.js");
 const { resetAlexa } = await import("../dist/session.js");
 
+test("alexa_list_persons maps the profile GraphQL answer and surfaces errors", async () => {
+  const { mapProfiles, LIST_PROFILES_QUERY } = await import("../dist/index.js");
+  assert.match(LIST_PROFILES_QUERY, /listProfiles/);
+  assert.deepEqual(mapProfiles({ data: { account: { profiles: [
+    { personId: "amzn1.actor.person.did.FAKEA", name: { firstName: "Ann", lastName: null }, profileType: "ADULT", alexaInfo: { biometrics: { voice: { isEnrolled: true } } } },
+    { personId: "amzn1.actor.person.did.FAKEB", name: { firstName: "Kid" }, profileType: "CHILD", alexaInfo: null },
+    { personId: null },
+  ] } } }), [
+    { personId: "amzn1.actor.person.did.FAKEA", firstName: "Ann", lastName: null, profileType: "ADULT", voiceEnrolled: true },
+    { personId: "amzn1.actor.person.did.FAKEB", firstName: "Kid", lastName: null, profileType: "CHILD", voiceEnrolled: null },
+  ]);
+  assert.throws(() => mapProfiles({ errors: [{ message: "denied" }] }), /denied/);
+});
+
 test("MCP create/update pass person IDs through, list reports them, and dryRun never writes", async () => {
   const routine = {
     automationId: "fake-routine", name: "Synthetic", status: "DISABLED",

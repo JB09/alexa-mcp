@@ -187,7 +187,14 @@ person-bound voice routine with an unbound voice routine:
 The `personId` entry in the optional write-body fields above comes from the earlier
 serializer documentation, **not** from a verified voice-person write. This change
 writes only the observed trigger payload structure; it does not infer a top-level
-write field from the read object. Live round-trip (amazon.de, 2026-12-22): a routine created with only the trigger
+write field from the read object. Listing people: the Alexa app's routine "who" picker sends the GraphQL query
+`NodeJSBehaviorsReactNative_listProfiles` as `POST /api/profile/graphql` (found in the app's
+Hermes bundle). Its `account.profiles[].personId` is the `amzn1.actor.person.did.*` ID voice
+triggers store; `alexa_list_persons` returns it with name, `profileType` and voice enrollment.
+(`/alexa-privacy/apd/rvh/persons-in-household` and voice history use the different
+`amzn1.actor.person.oid.*` form, which routines do not store.)
+
+Live round-trip (amazon.de, 2026-12-22): a routine created with only the trigger
 `person: {id}` read back with that ID in its trigger, and Amazon filled the read-side
 top-level `person` itself shortly afterwards, so no top-level `personId` is sent. The Alexa
 app showed the right person and the voice test triggered the routine. No other region was
